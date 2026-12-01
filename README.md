@@ -9,7 +9,7 @@ The pitch in one line: if you picked Proton Mail because you didn't want a third
 It is real because the primitives are real: OAuth 2.1 with PKCE S256, RFC 7591 dynamic client registration, RFC 8707 resource indicators, RFC 9728 protected-resource metadata, and an OAuth `client_credentials` grant so headless agents authenticate too — every agent gets its own gated, revocable identity. Credentials live in the OS keychain. A local FTS5 index with BM25 ranking handles phrase, boolean, prefix, and column-filter queries so your search terms never leave your laptop. Desktop notifications use native `osascript` / `notify-send` / `powershell.exe` with no added dependency; webhook dispatch auto-detects CloudEvents 1.0, Slack, or Discord, signs with HMAC, and retries with eight-attempt exponential backoff. So how do you point it at your Bridge install and wire up a client?
 
 [![CI](https://github.com/chandshy/mailpouch/actions/workflows/ci.yml/badge.svg)](https://github.com/chandshy/mailpouch/actions/workflows/ci.yml)
-[![npm version](https://img.shields.io/badge/npm-v4.0.5-blue.svg)](https://www.npmjs.com/package/mailpouch)
+[![npm version](https://img.shields.io/badge/npm-v4.0.6-blue.svg)](https://www.npmjs.com/package/mailpouch)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.0.0-brightgreen.svg)](https://nodejs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-6.0-blue.svg)](https://www.typescriptlang.org/)
@@ -329,6 +329,13 @@ Enable it via the Setup tab → **Remote (HTTP) mode**, or by setting these in `
 ```
 
 **Auth is OAuth-only — every agent authenticates as its own client.** There is no shared bearer token (it was removed because it bypassed per-agent gating and audit). A verified token always maps to a specific, gated, revocable agent identity. `remoteMode` refuses to start without `remoteOauthEnabled`. Two grant types share the one listener:
+
+OAuth tokens are pinned to their issuing IP by default. For connectors with rotating
+egress IPs (such as claude.ai custom connectors), set
+`connection.remotePinTokenIp: false` in `~/.mailpouch.json` and restart the daemon.
+This relaxes automatic token IP binding only: explicit per-agent `conditions.ipPins`,
+approval, expiry, resource binding, and session ownership still apply. Keep the
+reverse proxy's `X-Forwarded-For` header intact so per-agent IP restrictions work.
 
 - **`authorization_code` + PKCE-S256 (interactive agents)** — MCP hosts self-register via `POST /oauth/register` (RFC 7591), discover endpoints via `GET /.well-known/oauth-authorization-server` (RFC 8414) and `GET /.well-known/oauth-protected-resource` (RFC 9728), then complete a PKCE flow with **automatic consent** (no admin password — `GET /oauth/authorize` issues a code immediately). The human gate is the per-agent **Approve/Deny** in the Agents tab: the issued token is inert until you approve the agent, and a pending request expires after 5 minutes.
 - **`client_credentials` (headless / service accounts)** — cron, CI, and scheduled agents that can't do interactive consent. Issue a **service account** out-of-band, then log in with its `client_id` + `client_secret`:

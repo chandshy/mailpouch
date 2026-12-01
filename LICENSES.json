@@ -1,25 +1,25 @@
 {
-  "generatedAt": "2026-10-13",
-  "rootPackage": "mailpouch@4.0.5",
+  "generatedAt": "2026-12-01",
+  "rootPackage": "mailpouch@4.0.6",
   "deps": [
     {
       "name": "@hono/node-server",
-      "version": "2.0.12",
+      "version": "2.1.11",
       "license": "MIT"
     },
     {
       "name": "@modelcontextprotocol/sdk",
-      "version": "1.32.1",
+      "version": "1.32.2",
       "license": "MIT"
     },
     {
       "name": "@napi-rs/keyring",
-      "version": "2.1.1",
+      "version": "2.1.2",
       "license": "MIT"
     },
     {
       "name": "@napi-rs/keyring-linux-x64-gnu",
-      "version": "2.1.1",
+      "version": "2.1.2",
       "license": "MIT"
     },
     {
@@ -34,7 +34,7 @@
     },
     {
       "name": "@zone-eu/mailsplit",
-      "version": "5.4.20",
+      "version": "5.4.31",
       "license": "(MIT OR EUPL-1.1+)"
     },
     {
@@ -59,12 +59,12 @@
     },
     {
       "name": "better-sqlite3",
-      "version": "13.0.3",
+      "version": "13.2.0",
       "license": "MIT"
     },
     {
       "name": "body-parser",
-      "version": "2.3.0",
+      "version": "2.4.0",
       "license": "MIT"
     },
     {
@@ -94,6 +94,11 @@
     },
     {
       "name": "content-type",
+      "version": "2.1.0",
+      "license": "MIT"
+    },
+    {
+      "name": "content-type",
       "version": "2.0.0",
       "license": "MIT"
     },
@@ -114,7 +119,7 @@
     },
     {
       "name": "cross-spawn",
-      "version": "7.0.6",
+      "version": "7.1.2",
       "license": "MIT"
     },
     {
@@ -169,7 +174,7 @@
     },
     {
       "name": "encoding-japanese",
-      "version": "2.4.0",
+      "version": "2.5.0",
       "license": "MIT"
     },
     {
@@ -234,7 +239,7 @@
     },
     {
       "name": "fast-uri",
-      "version": "4.2.2",
+      "version": "4.2.4",
       "license": "BSD-3-Clause"
     },
     {
@@ -299,7 +304,7 @@
     },
     {
       "name": "hono",
-      "version": "4.13.7",
+      "version": "4.13.23",
       "license": "MIT"
     },
     {
@@ -324,7 +329,7 @@
     },
     {
       "name": "imapflow",
-      "version": "2.4.0",
+      "version": "2.12.2",
       "license": "MIT"
     },
     {
@@ -379,27 +384,27 @@
     },
     {
       "name": "libbase64",
-      "version": "1.3.2",
+      "version": "1.4.1",
       "license": "MIT"
     },
     {
       "name": "libmime",
-      "version": "5.4.7",
+      "version": "5.6.5",
       "license": "MIT"
     },
     {
       "name": "libqp",
-      "version": "2.1.2",
+      "version": "3.0.2",
       "license": "MIT"
     },
     {
       "name": "linkify-it",
-      "version": "5.0.2",
+      "version": "6.1.0",
       "license": "MIT"
     },
     {
       "name": "mailparser",
-      "version": "3.9.38",
+      "version": "3.15.1",
       "license": "MIT"
     },
     {
@@ -444,7 +449,7 @@
     },
     {
       "name": "nodemailer",
-      "version": "10.1.0",
+      "version": "10.6.2",
       "license": "MIT-0"
     },
     {
@@ -534,7 +539,7 @@
     },
     {
       "name": "qs",
-      "version": "6.16.0",
+      "version": "6.17.1",
       "license": "BSD-3-Clause"
     },
     {
@@ -634,7 +639,7 @@
     },
     {
       "name": "socks",
-      "version": "2.8.10",
+      "version": "2.8.11",
       "license": "MIT"
     },
     {
@@ -679,7 +684,7 @@
     },
     {
       "name": "uc.micro",
-      "version": "2.1.0",
+      "version": "3.0.0",
       "license": "MIT"
     },
     {
@@ -709,7 +714,7 @@
     },
     {
       "name": "zod",
-      "version": "4.3.6",
+      "version": "4.6.7",
       "license": "MIT"
     },
     {

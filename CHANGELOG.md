@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.6] — 2026-12-01
+
+### Security
+
+- Update runtime and development dependencies and enforce patched floors for cross-spawn, body-parser, Zod, Hono, the Hono Node adapter, fast-uri, and qs.
+
+### Fixed
+
+- Add `connection.remotePinTokenIp` for OAuth connectors with rotating egress IPs (#375). The default remains enabled; disabling automatic token IP binding preserves explicit per-agent IP restrictions, approval, resource binding, and session ownership. Restart the daemon after changing it.
+- Log token IP and resource mismatches at debug level without disclosing credentials.
+
+### Maintenance
+
+- Refresh the production license inventory and GitHub Actions dependencies.
+
 ## [4.0.5] — 2026-10-13
 
 ### Security

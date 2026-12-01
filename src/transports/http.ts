@@ -66,6 +66,8 @@ export interface HttpTransportOptions {
   tlsKeyPath?: string;
   /** Enable OAuth 2.1 authorization-server endpoints alongside the static bearer. */
   oauthEnabled?: boolean;
+  /** Enforce issuing-IP token binding (default true); independent of explicit per-agent IP pins. */
+  pinTokenIp?: boolean;
   /** Externally-visible issuer URL. When omitted we derive it from the bind host/port. */
   oauthIssuer?: string;
   /** Requests per second per client for rate limiting (default 20). */
@@ -454,16 +456,15 @@ export async function startHttpTransport(opts: HttpTransportOptions): Promise<Ht
         // must match this endpoint's URL.
         const expectedResource = `${issuer}${path}`;
         if (rec.resource && rec.resource !== expectedResource) {
+          logger.debug("OAuth bearer rejected: resource does not match endpoint", "HTTPTransport");
           res.statusCode = 401;
           res.setHeader("WWW-Authenticate", `Bearer realm="mailpouch", error="invalid_token", error_description="token resource does not match endpoint"`);
           res.end(JSON.stringify({ error: "invalid_token" }));
           return;
         }
-        // IP pinning at the token layer: if the token recorded its issuing
-        // IP, the request must come from the same IP. Closes the "issue from
-        // loopback, replay from remote" vector even when no per-agent grant
-        // has ipPins set.
-        if (rec.issuedFromIp && rec.issuedFromIp !== caller) {
+        // Rotating-egress connectors may opt out; explicit grant IP pins remain enforced at dispatch.
+        if (opts.pinTokenIp !== false && rec.issuedFromIp && rec.issuedFromIp !== caller) {
+          logger.debug("OAuth bearer rejected: token issued for a different client IP", "HTTPTransport");
           res.statusCode = 401;
           res.setHeader("WWW-Authenticate", `Bearer realm="mailpouch", error="invalid_token", error_description="token issued for a different client IP"`);
           res.end(JSON.stringify({ error: "invalid_token" }));

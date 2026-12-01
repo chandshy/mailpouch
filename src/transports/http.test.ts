@@ -11,7 +11,11 @@
 
 import { describe, it, expect, afterEach } from "vitest";
 import { Server as McpServer } from "@modelcontextprotocol/sdk/server/index.js";
-import { ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { GrantManager } from "../agents/grant-manager.js";
+import { currentCaller } from "../agents/caller-context.js";
 import { startHttpTransport, type HttpTransportHandle, clientIp } from "./http.js";
 import { ServiceAccountStore } from "../agents/service-account-store.js";
 import { AgentGrantStore } from "../agents/grant-store.js";
@@ -60,13 +64,14 @@ async function clientCredentialsToken(url: string, clientId: string, secret: str
   return { status: res.status, token };
 }
 
-async function mcpInitialize(url: string, token: string): Promise<Response> {
+async function mcpInitialize(url: string, token: string, callerIp?: string): Promise<Response> {
   return fetch(`${url}/mcp`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Accept: "application/json, text/event-stream",
       Authorization: `Bearer ${token}`,
+      ...(callerIp ? { "X-Forwarded-For": callerIp } : {}),
     },
     body: JSON.stringify({
       jsonrpc: "2.0",
@@ -81,7 +86,7 @@ async function mcpInitialize(url: string, token: string): Promise<Response> {
   });
 }
 
-async function issuePendingInteractiveToken(url: string): Promise<{ clientId: string; token: string }> {
+async function issuePendingInteractiveToken(url: string, tokenIp?: string): Promise<{ clientId: string; token: string }> {
   const redirectUri = "http://localhost:9999/cb";
   const registered = await fetch(`${url}/oauth/register`, {
     method: "POST",
@@ -100,7 +105,7 @@ async function issuePendingInteractiveToken(url: string): Promise<{ clientId: st
   const code = new URL(authorize.headers.get("location") ?? redirectUri).searchParams.get("code") ?? "";
   const tokenResponse = await fetch(`${url}/oauth/token`, {
     method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    headers: { "Content-Type": "application/x-www-form-urlencoded", ...(tokenIp ? { "X-Forwarded-For": tokenIp } : {}) },
     body: new URLSearchParams({
       grant_type: "authorization_code",
       code,
@@ -336,6 +341,54 @@ describe("HTTP transport", () => {
       }),
     });
     expect(initRes.status).toBeLessThan(400);
+  });
+
+  it.each([undefined, true, false])("#375: rotating OAuth token IP with pinTokenIp=%s", async (pinTokenIp) => {
+    const port = await freePort();
+    handle = await startHttpTransport({ server: buildServer(), port, host: "127.0.0.1", oauthEnabled: true, pinTokenIp });
+    const url = `http://127.0.0.1:${port}`;
+    const { token } = await issuePendingInteractiveToken(url, "198.51.100.10");
+    expect(token).toBeTruthy();
+    const rotated = await mcpInitialize(url, token, "198.51.100.11");
+    expect(rotated.status).toBe(pinTokenIp === false ? 200 : 401);
+    await rotated.text();
+    expect((await mcpInitialize(url, "invalid-token", "198.51.100.11")).status).toBe(401);
+  });
+
+  it("#375: an unpinned token still honors explicit per-agent IP pins at tool dispatch", async () => {
+    const port = await freePort();
+    const grants = newGrantStore();
+    const manager = new GrantManager(grants);
+    const server = buildServer();
+    server.setRequestHandler(CallToolRequestSchema, async () => {
+      const caller = currentCaller();
+      if (!caller) throw new Error("HTTP caller context missing");
+      const result = manager.check({ clientId: caller.clientId, callerIp: caller.ip, tool: "get_emails", args: { folder: "INBOX" }, globalPreset: "full" });
+      return { isError: !result.allowed, content: [{ type: "text", text: result.allowed ? "allowed" : result.reason }] };
+    });
+    handle = await startHttpTransport({ server, port, host: "127.0.0.1", oauthEnabled: true, pinTokenIp: false, agentGrants: grants });
+    const url = `http://127.0.0.1:${port}`;
+    const issued = await issuePendingInteractiveToken(url, "198.51.100.10");
+    grants.approve({ clientId: issued.clientId, preset: "read_only", conditions: { ipPins: ["198.51.100.10"] } });
+    const client = new Client({ name: "rotating-ip-regression", version: "1" });
+    let callerIp = "198.51.100.11";
+    try {
+      await client.connect(new StreamableHTTPClientTransport(new URL(url + "/mcp"), {
+        fetch: (input, init) => {
+          const headers = new Headers(init?.headers);
+          headers.set("Authorization", "Bearer " + issued.token);
+          headers.set("X-Forwarded-For", callerIp);
+          return fetch(input, { ...init, headers });
+        },
+      }));
+      const blocked = await client.callTool({ name: "get_emails", arguments: { folder: "INBOX" } });
+      expect(blocked.isError).toBe(true);
+      expect(blocked.content).toEqual([expect.objectContaining({ text: expect.stringMatching(/IP/i) })]);
+      callerIp = "198.51.100.10";
+      expect((await client.callTool({ name: "get_emails", arguments: { folder: "INBOX" } })).isError).toBe(false);
+    } finally {
+      await client.close();
+    }
   });
 
   it("freshly rejects and revokes existing bearer tokens after an external grant revocation", async () => {
@@ -979,7 +1032,7 @@ describe("HTTP transport", () => {
       expect(revoke.status).toBe(400);
     });
 
-    it("rejects an OAuth token bound to a different resource (RFC 8707)", async () => {
+    it.each([true, false])("rejects a different OAuth resource with pinTokenIp=%s (RFC 8707)", async (pinTokenIp) => {
       const port = await freePort();
       handle = await startHttpTransport({
         server: buildServer(),
@@ -988,6 +1041,7 @@ describe("HTTP transport", () => {
         bearerToken: "",
         oauthEnabled: true,
         oauthIssuer: `http://127.0.0.1:${port}`,
+        pinTokenIp,
       });
       const baseUrl = `http://127.0.0.1:${port}`;
       const client = await dcr(baseUrl, ["http://localhost:9998/cb"]);

@@ -240,6 +240,8 @@ export interface ConnectionSettings {
    * Remote mode refuses to start without it.
    */
   remoteOauthEnabled?: boolean;
+  /** Pin OAuth tokens to their issuing IP (default true). Disable for rotating-egress clients; grant ipPins still apply. */
+  remotePinTokenIp?: boolean;
   /**
    * @deprecated No longer supported and ignored if set. OAuth now uses
    * automatic consent (the agent authenticates automatically via DCR + PKCE)

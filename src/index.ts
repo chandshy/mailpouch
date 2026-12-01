@@ -3427,6 +3427,7 @@ async function main() {
         tlsCertPath: remoteCn?.remoteTlsCertPath || undefined,
         tlsKeyPath:  remoteCn?.remoteTlsKeyPath  || undefined,
         oauthEnabled: !!remoteCn?.remoteOauthEnabled,
+        pinTokenIp: remoteCn?.remotePinTokenIp,
         oauthIssuer: remoteCn?.remoteOauthIssuer || undefined,
         rateLimitPerSecond: remoteCn?.remoteRateLimitPerSecond ?? undefined,
         rateLimitBurst: remoteCn?.remoteRateLimitBurst ?? undefined,

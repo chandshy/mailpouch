@@ -1,6 +1,6 @@
 {
   "name": "mailpouch",
-  "version": "4.0.5",
+  "version": "4.0.6",
   "description": "mailpouch — lean, permission-gated MCP access to Proton Mail via Proton Bridge, with up to 86 tools, resources, and prompts.",
   "type": "module",
   "main": "dist/index.js",
@@ -88,23 +88,23 @@
     "arm64"
   ],
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.1",
-    "better-sqlite3": "^13.0.2",
-    "imapflow": "^2.4.0",
-    "mailparser": "^3.9.38",
-    "nodemailer": "^10.1.0"
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "better-sqlite3": "^13.2.0",
+    "imapflow": "^2.12.2",
+    "mailparser": "^3.15.1",
+    "nodemailer": "^10.6.2"
   },
   "optionalDependencies": {
-    "@napi-rs/keyring": "~2.1.0",
+    "@napi-rs/keyring": "~2.1.2",
     "systray2": "~2.1.4"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",
-    "@types/node": "^26.6.5",
-    "@vitest/coverage-v8": "^5.0.4",
+    "@types/node": "^26.6.11",
+    "@vitest/coverage-v8": "^5.1.2",
     "simple-git-hooks": "^2.13.1",
     "typescript": "^6.0.3",
-    "vitest": "^5.0.4"
+    "vitest": "^5.1.2"
   },
   "simple-git-hooks": {
     "pre-push": "npm run preship:fast"
@@ -129,12 +129,16 @@
     "scripts/install-hooks.mjs"
   ],
   "overrides": {
-    "hono": ">=4.13.5",
-    "@hono/node-server": ">=1.19.13",
+    "hono": "^4.13.16",
+    "@hono/node-server": "^2.1.6",
     "path-to-regexp": ">=8.4.2",
-    "fast-uri": ">=4.2.2",
+    "fast-uri": "^4.2.3",
     "ip-address": ">=10.7.4",
-    "proxy-addr": ">=2.0.8"
+    "proxy-addr": ">=2.0.8",
+    "cross-spawn": "^7.1.0",
+    "body-parser": "^2.4.0",
+    "zod": "^4.6.6",
+    "qs": "^6.16.1"
   },
   "publishConfig": {
     "access": "public",

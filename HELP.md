@@ -96,6 +96,10 @@ Use one shared daemon when several applications need the same mailbox:
 mailpouch daemon
 ```
 
+For rotating-egress OAuth clients, set `connection.remotePinTokenIp: false` and
+restart the daemon. The default remains pinned; explicit per-agent IP pins still
+apply, so do not strip the reverse proxy's forwarded-IP headers.
+
 Enable `connection.remoteMode` and `remoteOauthEnabled` in
 `~/.mailpouch.json`. HTTP clients connect to `/mcp` and authenticate as
 distinct OAuth clients. Interactive clients require approval; service accounts
