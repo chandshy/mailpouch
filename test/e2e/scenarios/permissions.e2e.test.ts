@@ -99,13 +99,24 @@ describe("permission preset matrix — ownership-scoped", () => {
         if (stateAllowed) {
           const owned = { ...PROMO_CREDIT_KARMA, subject: `${h.runToken} permission-${preset}` };
           const { uid } = await h.appendVisibleSeed("INBOX", owned);
-          const result = await h.callRaw("mark_email_read", {
+          const initialFlags = await h.imap.getFlags("INBOX", uid);
+          expect(initialFlags).not.toBeNull();
+          expect(initialFlags).not.toContain("\\Seen");
+          const result = await h.call("mark_email_read", {
             emailId: String(uid),
             sourceFolder: "INBOX",
             isRead: true,
           });
-          expect(h.isPermissionBlocked(result), `${preset}: owned state mutation`).toBe(false);
-          expect(await h.imap.getFlags("INBOX", uid)).toContain("\\Seen");
+          expect(h.json<{ success: boolean }>(result)).toMatchObject({ success: true });
+          const started = Date.now();
+          let observations = 0;
+          await expect.poll(async () => {
+            observations += 1;
+            return h.imap.getFlags("INBOX", uid);
+          }, { timeout: 30_000, interval: 1_000 }).toContain("\\Seen");
+          if (observations > 1) {
+            console.info(`${preset}: flag projection confirmed after ${observations} fresh-session observations (${Date.now() - started} ms)`);
+          }
 
           if (destructiveAllowed) {
             const confirmation = await h.callRaw("delete_email", {
