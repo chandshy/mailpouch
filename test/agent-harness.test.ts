@@ -84,9 +84,10 @@ function domainErrorText(result: CallResult): string {
 /** True when a result (or raw outcome) indicates a permission gate block. */
 function isPermissionBlocked(r: CallResult | RawOutcome): boolean {
   const text = "content" in r ? (r.content[0]?.text ?? "") : ("message" in r ? r.message : "");
+  const normalized = text.toLowerCase();
   return (
-    ("isError" in r && r.isError === true && (text.includes("disabled in server settings") || text.includes("blocked"))) ||
-    ("ok" in r && !r.ok && text.includes("disabled in server settings"))
+    ("isError" in r && r.isError === true && (normalized.includes("disabled in server settings") || normalized.includes("blocked"))) ||
+    ("ok" in r && !r.ok && normalized.includes("disabled in server settings"))
   );
 }
 
@@ -107,6 +108,16 @@ function assertWellFormed(outcome: RawOutcome): void {
 }
 
 // ─── Lifecycle ────────────────────────────────────────────────────────────────
+
+describe("permission-block classification", () => {
+  it.each(["Blocked by settings", "blocked by settings", "Tool disabled in server settings"])("recognizes %s", (text) => {
+    expect(isPermissionBlocked({ isError: true, content: [{ type: "text", text }] })).toBe(true);
+  });
+  it("does not classify unrelated errors or successful content as permission blocks", () => {
+    expect(isPermissionBlocked({ isError: true, content: [{ type: "text", text: "Mailbox unavailable" }] })).toBe(false);
+    expect(isPermissionBlocked({ content: [{ type: "text", text: "blocked" }] })).toBe(false);
+  });
+});
 
 beforeAll(async () => {
   runtimeRoot = mkdtempSync(join(homedir(), ".mailpouch-agent-harness-"));
