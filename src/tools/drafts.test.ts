@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import * as mod from "./drafts.js";
+import { ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 import type { ToolCallContext, ToolResult } from "./types.js";
 
 function makeCtx(over: Partial<ToolCallContext>): ToolCallContext {
@@ -24,6 +25,24 @@ function makeCtx(over: Partial<ToolCallContext>): ToolCallContext {
 }
 
 describe("draft scheduling and reminder account routing", () => {
+  it.each([undefined, "", "   ", 42])("rejects invalid scheduled subject %s before queueing", async subject => {
+    const schedule = vi.fn();
+    await expect(mod.handlers.schedule_email(makeCtx({
+      args: { to: "recipient@example.com", subject, body: "Body", send_at: new Date(Date.now() + 120_000).toISOString() },
+      schedulerService: { schedule } as unknown as ToolCallContext["schedulerService"],
+    }))).rejects.toMatchObject({ code: ErrorCode.InvalidParams });
+    expect(schedule).not.toHaveBeenCalled();
+  });
+
+  it.each([-1000, 30_000, 31 * 86400_000])("reports invalid schedule offset %s as invalid parameters", async offset => {
+    const schedule = vi.fn();
+    await expect(mod.handlers.schedule_email(makeCtx({
+      args: { to: "recipient@example.com", subject: "Hello", body: "Body", send_at: new Date(Date.now() + offset).toISOString() },
+      schedulerService: { schedule } as unknown as ToolCallContext["schedulerService"],
+    }))).rejects.toMatchObject({ code: ErrorCode.InvalidParams });
+    expect(schedule).not.toHaveBeenCalled();
+  });
+
   it("passes the dispatcher-resolved owner to scheduled-email operations", async () => {
     const schedule = vi.fn().mockReturnValue("0a0a0a0a-0000-4000-8000-000000000000");
     const list = vi.fn().mockReturnValue([]);

@@ -24,6 +24,8 @@ import { writeFileSync, readFileSync, unlinkSync } from "fs";
 import { createHash } from "crypto";
 import { homeFile } from "./home-path.js";
 
+export const SINGLETON_REFUSAL_EXIT_CODE = 78;
+
 export type LockOutcome =
   | { status: "acquired"; path: string; reclaimed: false }
   | { status: "held-by-live-instance"; path: string; pid: number }
@@ -106,9 +108,8 @@ export function acquireSingletonLock(
     const holderPid = readLockPid(path);
     if (holderPid === undefined) continue;
     if (holderPid === LOCK_UNAVAILABLE) return { status: "unavailable", path };
-    // A repeated call from the current holder is idempotent. There cannot be a
-    // different concurrently-live process with the same PID.
-    if (holderPid === pid) return { status: "acquired", path, reclaimed: false };
+    // A matching PID alone is not ownership proof: an old record may outlive
+    // its process and the operating system can reuse that PID.
     if (holderPid !== null && isPidAlive(holderPid)) {
       return { status: "held-by-live-instance", path, pid: holderPid };
     }

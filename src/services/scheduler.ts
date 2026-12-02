@@ -148,6 +148,15 @@ function isValidRecord(r: unknown): r is StoredScheduledEmail {
   return true;
 }
 
+/** Why `sendAt` is outside the schedulable window, or null when it is inside. */
+export function sendAtWindowError(sendAt: Date, now = Date.now()): string | null {
+  if (!Number.isFinite(sendAt.getTime())) return "send_at must be a valid date-time.";
+  const delta = sendAt.getTime() - now;
+  if (delta < MIN_LEAD_TIME_MS) return `send_at must be at least 60 seconds in the future (got ${Math.round(delta / 1000)}s).`;
+  if (delta > MAX_SCHEDULE_AHEAD_MS) return `send_at must be within 30 days from now (got ${Math.round(delta / 86400000)}d).`;
+  return null;
+}
+
 export class SchedulerService {
   private items: StoredScheduledEmail[] = [];
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -388,19 +397,8 @@ export class SchedulerService {
    */
   schedule(options: SendEmailOptions, sendAt: Date, accountId?: string, accountIdentity?: string): string {
     return tracer.spanSync('scheduler.schedule', { sendAtMs: sendAt.getTime(), hasAttachments: !!(options.attachments?.length) }, () => {
-    const now = Date.now();
-    const delta = sendAt.getTime() - now;
-
-    if (delta < MIN_LEAD_TIME_MS) {
-      throw new Error(
-        `send_at must be at least 60 seconds in the future (got ${Math.round(delta / 1000)}s).`
-      );
-    }
-    if (delta > MAX_SCHEDULE_AHEAD_MS) {
-      throw new Error(
-        `send_at must be within 30 days from now (got ${Math.round(delta / 86400000)}d).`
-      );
-    }
+    const windowError = sendAtWindowError(sendAt);
+    if (windowError) throw new Error(windowError);
 
     const owner = this.resolveOwnerForNewRecord(accountId);
     const item: ScheduledEmail = {

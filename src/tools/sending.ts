@@ -160,45 +160,47 @@ export const defs: ToolDef[] = [
   },
 ];
 
+/**
+ * Input contract shared by send_email and schedule_email (a scheduled send
+ * must satisfy the same rules it will be held to when it fires). MCP
+ * transports don't reliably enforce inputSchema, so `required` fields are
+ * checked here too (SMTP-013).
+ */
+export function validateOutgoingEmailArgs(args: Record<string, unknown>, maxSubjectLength: number, maxBodyLength: number): void {
+  const attachmentError = validateAttachments(args.attachments);
+  if (attachmentError) throw new McpError(ErrorCode.InvalidParams, attachmentError);
+  const nonEmpty = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0;
+  if (!nonEmpty(args.to)) {
+    throw new McpError(ErrorCode.InvalidParams, "'to' must be a non-empty string with at least one recipient address.");
+  }
+  if (!nonEmpty(args.body)) throw new McpError(ErrorCode.InvalidParams, "'body' must be a non-empty string.");
+  if (args.body.length > maxBodyLength) {
+    throw new McpError(ErrorCode.InvalidParams, `'body' must not exceed ${maxBodyLength} bytes (${maxBodyLength / 1024 / 1024} MB).`);
+  }
+  if (args.isHtml !== undefined && typeof args.isHtml !== "boolean") {
+    throw new McpError(ErrorCode.InvalidParams, "'isHtml' must be a boolean when provided.");
+  }
+  if (!nonEmpty(args.subject)) throw new McpError(ErrorCode.InvalidParams, "'subject' must be a non-empty string.");
+  if (args.subject.length > maxSubjectLength) {
+    throw new McpError(ErrorCode.InvalidParams, `'subject' must not exceed ${maxSubjectLength} characters (RFC 2822 limit).`);
+  }
+  if (args.priority !== undefined && args.priority !== "high" && args.priority !== "normal" && args.priority !== "low") {
+    throw new McpError(ErrorCode.InvalidParams, `'priority' must be one of "high", "normal", or "low".`);
+  }
+  if (args.replyTo !== undefined && (typeof args.replyTo !== "string" || !isValidEmail(args.replyTo))) {
+    throw new McpError(ErrorCode.InvalidParams, `'replyTo' must be a valid email address.`);
+  }
+  for (const field of ["cc", "bcc"] as const) {
+    if (args[field] !== undefined && typeof args[field] !== "string") {
+      throw new McpError(ErrorCode.InvalidParams, `'${field}' must be a string when provided.`);
+    }
+  }
+}
+
 export const handlers: Record<string, ToolHandler> = {
   send_email: async (ctx) => {
     const { args, smtpService, actionOk, MAX_SUBJECT_LENGTH, MAX_BODY_LENGTH, invalidateAnalytics } = ctx;
-    const seAttErr = validateAttachments(args.attachments);
-    if (seAttErr) throw new McpError(ErrorCode.InvalidParams, seAttErr);
-    if (!args.to || typeof args.to !== "string" || !(args.to as string).trim()) {
-      throw new McpError(ErrorCode.InvalidParams, "'to' must be a non-empty string with at least one recipient address.");
-    }
-    if (!args.body || typeof args.body !== "string" || !(args.body as string).trim()) {
-      throw new McpError(ErrorCode.InvalidParams, "'body' must be a non-empty string.");
-    }
-    if ((args.body as string).length > MAX_BODY_LENGTH) {
-      throw new McpError(ErrorCode.InvalidParams, `'body' must not exceed ${MAX_BODY_LENGTH} bytes (${MAX_BODY_LENGTH / 1024 / 1024} MB).`);
-    }
-    if (args.isHtml !== undefined && typeof args.isHtml !== "boolean") {
-      throw new McpError(ErrorCode.InvalidParams, "'isHtml' must be a boolean when provided.");
-    }
-    // SMTP-013: `subject` is in the schema's `required` list, but MCP transports
-    // don't reliably enforce inputSchema — enforce it here so a `{to, body}` call
-    // can't reach nodemailer with an empty Subject header.
-    if (args.subject === undefined || typeof args.subject !== "string" || !(args.subject as string).trim()) {
-      throw new McpError(ErrorCode.InvalidParams, "'subject' must be a non-empty string.");
-    }
-    if ((args.subject as string).length > MAX_SUBJECT_LENGTH) {
-      throw new McpError(ErrorCode.InvalidParams, `'subject' must not exceed ${MAX_SUBJECT_LENGTH} characters (RFC 2822 limit).`);
-    }
-    const VALID_PRIORITIES = new Set(["high", "normal", "low"]);
-    if (args.priority !== undefined && !VALID_PRIORITIES.has(args.priority as string)) {
-      throw new McpError(ErrorCode.InvalidParams, `'priority' must be one of "high", "normal", or "low".`);
-    }
-    if (args.replyTo !== undefined && (typeof args.replyTo !== "string" || !isValidEmail(args.replyTo as string))) {
-      throw new McpError(ErrorCode.InvalidParams, `'replyTo' must be a valid email address.`);
-    }
-    if (args.cc !== undefined && typeof args.cc !== "string") {
-      throw new McpError(ErrorCode.InvalidParams, "'cc' must be a string when provided.");
-    }
-    if (args.bcc !== undefined && typeof args.bcc !== "string") {
-      throw new McpError(ErrorCode.InvalidParams, "'bcc' must be a string when provided.");
-    }
+    validateOutgoingEmailArgs(args, MAX_SUBJECT_LENGTH, MAX_BODY_LENGTH);
     const result = await smtpService.sendEmail({
       to: args.to as string,
       cc: args.cc as string | undefined,

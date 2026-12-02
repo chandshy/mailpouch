@@ -91,6 +91,19 @@ describe("SchedulerService", () => {
     expect(() => svc.schedule(makeOptions(), past)).toThrow(/60 seconds/);
   });
 
+  it("rejects an invalid date without persisting a scheduled message", () => {
+    const svc = new SchedulerService(makeSMTP(), storePath);
+    expect(() => svc.schedule(makeOptions(), new Date(NaN))).toThrow(/valid date-time/);
+    expect(svc.list()).toEqual([]);
+  });
+
+  it("accepts the exact minimum and maximum scheduling boundaries", () => {
+    const svc = new SchedulerService(makeSMTP(), storePath);
+    expect(() => svc.schedule(makeOptions(), futureDate(60))).not.toThrow();
+    expect(() => svc.schedule(makeOptions(), futureDate(30 * 86400))).not.toThrow();
+    expect(svc.list()).toHaveLength(2);
+  });
+
   // ── cancel ──────────────────────────────────────────────────────────────────
 
   it("cancel() marks item as cancelled and returns ok:true", () => {

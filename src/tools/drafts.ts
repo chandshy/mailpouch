@@ -6,8 +6,10 @@
  */
 
 import { McpError, ErrorCode } from "@modelcontextprotocol/sdk/types.js";
-import { isValidEmail, optionalFolderHint, requireNumericEmailId, validateAttachments, sanitizeAttachments } from "../utils/helpers.js";
+import { optionalFolderHint, requireNumericEmailId, validateAttachments, sanitizeAttachments } from "../utils/helpers.js";
 import type { EmailMessage } from "../types/index.js";
+import { sendAtWindowError } from "../services/scheduler.js";
+import { validateOutgoingEmailArgs } from "./sending.js";
 import type { ToolDef, ToolHandler } from "./types.js";
 
 const ACTION_RESULT_SCHEMA = {
@@ -391,38 +393,7 @@ export const handlers: Record<string, ToolHandler> = {
 
   schedule_email: async (ctx) => {
     const { args, schedulerService, accountId, accountIdentity, ok, MAX_SUBJECT_LENGTH, MAX_BODY_LENGTH, safeErrorMessage } = ctx;
-    const schAttErr = validateAttachments(args.attachments);
-    if (schAttErr) throw new McpError(ErrorCode.InvalidParams, schAttErr);
-    if (!args.to || typeof args.to !== "string" || !(args.to as string).trim()) {
-      throw new McpError(ErrorCode.InvalidParams, "'to' must be a non-empty string with at least one recipient address.");
-    }
-    if (!args.body || typeof args.body !== "string" || !(args.body as string).trim()) {
-      throw new McpError(ErrorCode.InvalidParams, "'body' must be a non-empty string.");
-    }
-    if ((args.body as string).length > MAX_BODY_LENGTH) {
-      throw new McpError(ErrorCode.InvalidParams, `'body' must not exceed ${MAX_BODY_LENGTH} bytes (${MAX_BODY_LENGTH / 1024 / 1024} MB).`);
-    }
-    if (args.isHtml !== undefined && typeof args.isHtml !== "boolean") {
-      throw new McpError(ErrorCode.InvalidParams, "'isHtml' must be a boolean when provided.");
-    }
-    if (args.subject !== undefined && typeof args.subject !== "string") {
-      throw new McpError(ErrorCode.InvalidParams, "'subject' must be a string.");
-    }
-    if (args.subject !== undefined && typeof args.subject === "string" && (args.subject as string).length > MAX_SUBJECT_LENGTH) {
-      throw new McpError(ErrorCode.InvalidParams, `'subject' must not exceed ${MAX_SUBJECT_LENGTH} characters (RFC 2822 limit).`);
-    }
-    if (args.priority !== undefined && !new Set(["high", "normal", "low"]).has(args.priority as string)) {
-      throw new McpError(ErrorCode.InvalidParams, `'priority' must be one of "high", "normal", or "low".`);
-    }
-    if (args.replyTo !== undefined && (typeof args.replyTo !== "string" || !isValidEmail(args.replyTo as string))) {
-      throw new McpError(ErrorCode.InvalidParams, `'replyTo' must be a valid email address.`);
-    }
-    if (args.cc !== undefined && typeof args.cc !== "string") {
-      throw new McpError(ErrorCode.InvalidParams, "'cc' must be a string when provided.");
-    }
-    if (args.bcc !== undefined && typeof args.bcc !== "string") {
-      throw new McpError(ErrorCode.InvalidParams, "'bcc' must be a string when provided.");
-    }
+    validateOutgoingEmailArgs(args, MAX_SUBJECT_LENGTH, MAX_BODY_LENGTH);
     if (!args.send_at || typeof args.send_at !== "string") {
       throw new McpError(ErrorCode.InvalidParams, "'send_at' is required and must be an ISO 8601 date-time string.");
     }
@@ -430,6 +401,8 @@ export const handlers: Record<string, ToolHandler> = {
     if (isNaN(sendAt.getTime())) {
       throw new McpError(ErrorCode.InvalidParams, `'send_at' is not a valid date-time: '${args.send_at}'. Use ISO 8601 format, e.g. 2026-01-15T14:30:00Z.`);
     }
+    const windowError = sendAtWindowError(sendAt);
+    if (windowError) throw new McpError(ErrorCode.InvalidParams, windowError);
     try {
       const schedId = schedulerService.schedule({
         to: args.to as string,

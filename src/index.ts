@@ -75,7 +75,7 @@ import { DesktopNotifier } from "./notifications/desktop.js";
 import { DesktopPrompt } from "./notifications/desktop-prompt.js";
 import { WebhookDispatcher } from "./notifications/webhooks.js";
 import { logger, getLogFilePath } from "./utils/logger.js";
-import { acquireSingletonLock, releaseSingletonLock } from "./utils/singleton-lock.js";
+import { acquireSingletonLock, releaseSingletonLock, SINGLETON_REFUSAL_EXIT_CODE } from "./utils/singleton-lock.js";
 import { isValidEmail, validateTargetFolder, requireNumericEmailId } from "./utils/helpers.js";
 import { classifyError, ConnectionStateError } from "./utils/error-classify.js";
 import { permissions } from "./permissions/manager.js";
@@ -3137,7 +3137,7 @@ async function main() {
           "Set MAILPOUCH_NO_SINGLETON=1 only when intentionally running multiple instances.",
           "MCPServer",
         );
-        process.exit(1);
+        process.exit(SINGLETON_REFUSAL_EXIT_CODE);
         return;
       }
       if (outcome.status === "unavailable") {
@@ -3146,7 +3146,7 @@ async function main() {
           "Check the lock path and its parent permissions, then retry.",
           "MCPServer",
         );
-        process.exit(1);
+        process.exit(SINGLETON_REFUSAL_EXIT_CODE);
         return;
       }
       _singletonLockPath = outcome.path;
@@ -3155,7 +3155,7 @@ async function main() {
       // normally returns `unavailable`; retain this catch for coding/runtime
       // faults and fail closed too.
       logger.error("Singleton lock check failed; refusing unguarded startup", "MCPServer", e);
-      process.exit(1);
+      process.exit(SINGLETON_REFUSAL_EXIT_CODE);
       return;
     }
   }
