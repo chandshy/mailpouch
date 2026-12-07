@@ -119,6 +119,8 @@ export class SimpleIMAPService {
   /** True when TLS certificate validation is disabled (no Bridge cert configured). */
   insecureTls = false;
 
+  constructor(private readonly onVerifiedMove?: (folder: string, uid: string) => void) {}
+
   /**
    * Rough byte estimate for a single cached EmailMessage.
    * Counts only the variable-length string fields; constant overhead is negligible.
@@ -2010,6 +2012,7 @@ export class SimpleIMAPService {
         throw new Error(`Move of email ${emailId} from ${folder} to ${targetFolder} was accepted but could not be verified present in the target — likely a no-op from a union mailbox (e.g. All Mail). Pass the message's real source folder.`);
       }
 
+      this.onVerifiedMove?.(folder, emailId);
       logger.info(`Email ${emailId} moved from ${folder} to ${targetFolder}`, 'IMAPService');
       this.clearFolderCache(); // folder counts changed → next get_folders refetches
       return true;
@@ -2416,6 +2419,7 @@ export class SimpleIMAPService {
       verifyJobs, targetFolder,
       (f, mids) => this.findMessageIdsInFolder(f, mids),
       (uid, src) => `Move of UID ${uid} from ${src} to ${targetFolder} was accepted but could not be verified present in the target — likely a no-op from a union mailbox (e.g. All Mail). Pass the message's real source folder.`,
+      (uid, folder) => { if (folder !== undefined) this.onVerifiedMove?.(folder, uid); },
     );
     results.success += verified.success;
     results.failed += verified.failed;
