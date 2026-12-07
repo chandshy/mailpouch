@@ -82,6 +82,7 @@ export async function verifyRelocatedMessages(
   targetFolder: string,
   findMessageIdsInFolder: (folder: string, mids: string[]) => Promise<Set<string>>,
   makeError: (uid: string, sourceFolder: string | undefined) => string,
+  onVerified?: (uid: string, sourceFolder: string | undefined) => void,
 ): Promise<{ success: number; failed: number; errors: string[] }> {
   const out = { success: 0, failed: 0, errors: [] as string[] };
   for (const job of jobs) {
@@ -98,8 +99,10 @@ export async function verifyRelocatedMessages(
     }
     for (const uid of job.accepted) {
       const mid = job.midMap.get(uid);
-      if (job.relocated.has(uid) || (!job.uidplus && mid && found.has(mid))) out.success++;
-      else { out.failed++; out.errors.push(makeError(uid, job.folder)); }
+      if (job.relocated.has(uid) || (!job.uidplus && mid && found.has(mid))) {
+        out.success++;
+        onVerified?.(uid, job.folder);
+      } else { out.failed++; out.errors.push(makeError(uid, job.folder)); }
     }
   }
   return out;
