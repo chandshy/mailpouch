@@ -173,6 +173,7 @@ export class FtsIndexService {
     upsert: SqliteStatement;
     removeByStorageKey: SqliteStatement;
     removeById: SqliteStatement;
+    removeByLocation: SqliteStatement;
     searchAll: SqliteStatement;
     searchFolder: SqliteStatement;
     count: SqliteStatement;
@@ -218,6 +219,9 @@ export class FtsIndexService {
       // search. Retain that contract even when multiple folders have a given
       // generic IMAP UID; upsert uses the private storage-key statement.
       removeById: this.db.prepare(`DELETE FROM messages WHERE id = ?`),
+      removeByLocation: this.db.prepare(
+        `DELETE FROM messages WHERE (CASE WHEN lower(folder) = 'inbox' THEN 'INBOX' ELSE folder END) = ? AND id = ?`,
+      ),
       // `date_epoch >= ?` lives in the WHERE so the date floor is applied BEFORE
       // the LIMIT (a post-LIMIT filter under-returns). Binding 0 when no
       // sinceEpoch is supplied matches everything (epochs are non-negative).
@@ -340,6 +344,14 @@ export class FtsIndexService {
 
   remove(id: string): boolean {
     return this.withCurrentOwnerWrite(() => this.stmts.removeById.run(id).changes > 0);
+  }
+
+  /** Drop only the obsolete location; its replacement may already be indexed. */
+  removeByLocation(folder: string, id: string): boolean {
+    const canonicalFolder = /^inbox$/i.test(folder) ? "INBOX" : folder;
+    return this.withCurrentOwnerWrite(() =>
+      this.stmts.removeByLocation.run(canonicalFolder, id).changes > 0,
+    );
   }
 
   /**
