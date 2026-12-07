@@ -156,6 +156,19 @@ export class AccountRuntimeRegistry {
     runtime.analyticsService.clearCache();
   }
 
+  /** The server already moved the message; never report a cache error as a failed move. */
+  invalidateMovedLocation(accountId: string, identity: string, folder: string, uid: string): void {
+    try {
+      // Invalidate background sync snapshots before they can refresh the old row.
+      this.invalidateAnalytics(accountId);
+      if (this.runtime(accountId).fts || existsSync(this.ftsPathFor(accountId))) {
+        this.getFts(accountId, identity).removeByLocation(folder, uid);
+      }
+    } catch (err: unknown) {
+      logger.warn("Could not invalidate a moved message in the local search index", "AccountRuntime", err);
+    }
+  }
+
   /** Snapshot token for a background read before it starts touching a mailbox. */
   generationFor(accountId: string): number {
     return this.runtime(accountId).generation;
