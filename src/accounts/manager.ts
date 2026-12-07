@@ -130,7 +130,7 @@ export class AccountManager extends EventEmitter {
   private keychainHydrationSuspended = false;
   private _activeAccountId = "";
 
-  constructor() {
+  constructor(private readonly onVerifiedMove?: (accountId: string, identity: string, folder: string, uid: string) => void) {
     super();
     this.rebuildFromRegistry();
   }
@@ -621,11 +621,16 @@ export class AccountManager extends EventEmitter {
 
   private createServices(spec: AccountSpec): AccountServices {
     const runtimeSpec = cloneAccountSpec(spec);
-    return {
+    const services: AccountServices = {
       spec: runtimeSpec,
-      imap: new SimpleIMAPService(),
+      imap: new SimpleIMAPService((folder, uid) => {
+        // A replaced account's in-flight move must not touch its successor's index.
+        if (this.perAccount.get(spec.id) !== services || this.retiredServices.has(services)) return;
+        this.onVerifiedMove?.(spec.id, accountIdentityFingerprint(services.spec), folder, uid);
+      }),
       smtp: new SMTPService(specToRuntimeConfig(runtimeSpec)),
     };
+    return services;
   }
 }
 
