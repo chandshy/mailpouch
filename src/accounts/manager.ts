@@ -620,13 +620,15 @@ export class AccountManager extends EventEmitter {
   }
 
   private createServices(spec: AccountSpec): AccountServices {
+    // Do not retain the credential-bearing registry snapshot in the move callback.
+    const accountId = spec.id;
     const runtimeSpec = cloneAccountSpec(spec);
     const services: AccountServices = {
       spec: runtimeSpec,
       imap: new SimpleIMAPService((folder, uid) => {
         // A replaced account's in-flight move must not touch its successor's index.
-        if (this.perAccount.get(spec.id) !== services || this.retiredServices.has(services)) return;
-        this.onVerifiedMove?.(spec.id, accountIdentityFingerprint(services.spec), folder, uid);
+        if (this.perAccount.get(accountId) !== services || this.retiredServices.has(services)) return;
+        this.onVerifiedMove?.(accountId, accountIdentityFingerprint(services.spec), folder, uid);
       }),
       smtp: new SMTPService(specToRuntimeConfig(runtimeSpec)),
     };

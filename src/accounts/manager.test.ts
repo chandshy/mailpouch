@@ -40,6 +40,7 @@ const imapStopIdle = vi.fn();
 const imapWipeCache = vi.fn();
 vi.mock("../services/simple-imap-service.js", () => {
   class SimpleIMAPService {
+    constructor(readonly onVerifiedMove?: (folder: string, uid: string) => void) {}
     disconnect = imapDisconnect;
     connect = imapConnect;
     startIdle = imapStartIdle;
@@ -56,6 +57,7 @@ vi.mock("../agents/notifications.js", () => ({
 }));
 
 import { AccountManager, registerAccountManager, getAccountManager } from "./manager.js";
+import { accountIdentityFingerprint } from "./identity.js";
 
 function mkSpec(id: string, overrides: Partial<AccountSpec> = {}): AccountSpec {
   return {
@@ -270,6 +272,52 @@ describe("AccountManager", () => {
     // The manager must wipe its own runtime clone, never mutate the registry
     // object that may still be owned by a settings/config caller.
     expect(originalInput).toMatchObject({ username: "old@x", password: "old-secret", smtpToken: "old-token" });
+  });
+
+  it("move callbacks do not access credential snapshots after rotation or retirement", async () => {
+    const initial = Proxy.revocable(mkSpec("a", { password: "old-secret", smtpToken: "old-token" }), {});
+    mockRegistry.value = { accounts: [initial.proxy], activeAccountId: "a" };
+    const onVerifiedMove = vi.fn();
+    const mgr = new AccountManager(onVerifiedMove);
+    const original = mgr.getForAccount("a");
+    const move = original.imap["onVerifiedMove"]!;
+    const identity = accountIdentityFingerprint(original.spec);
+    move("INBOX", "1");
+    expect(onVerifiedMove).toHaveBeenLastCalledWith("a", identity, "INBOX", "1");
+
+    mockRegistry.value = {
+      accounts: [mkSpec("a", { password: "new-secret", smtpToken: "new-token" })],
+      activeAccountId: "a",
+    };
+    await mgr.rebuildFromRegistryAsync();
+    expect(mgr.getForAccount("a")).toBe(original);
+    expect(original.spec).toMatchObject({ password: "new-secret", smtpToken: "new-token" });
+    // The caller-owned snapshot is no longer usable. The retained callback
+    // must use only the scalar ID and the current manager-owned runtime spec.
+    initial.revoke();
+    move("INBOX", "2");
+    expect(onVerifiedMove).toHaveBeenLastCalledWith("a", identity, "INBOX", "2");
+
+    const replacement = Proxy.revocable(mkSpec("a", { username: "replacement@x", password: "other-secret", smtpToken: "other-token" }), {});
+    mockRegistry.value = { accounts: [replacement.proxy], activeAccountId: "a" };
+    await mgr.rebuildFromRegistryAsync();
+    const successor = mgr.getForAccount("a");
+    expect(successor).not.toBe(original);
+    expect(original.spec).toMatchObject({ password: "", smtpToken: undefined });
+    // A late callback from a retired service must neither throw nor evict
+    // the successor's search row, even when the account ID is reused.
+    move("INBOX", "3");
+    expect(onVerifiedMove).toHaveBeenCalledTimes(2);
+    const successorMove = successor.imap["onVerifiedMove"]!;
+    successorMove("INBOX", "3");
+    expect(onVerifiedMove).toHaveBeenLastCalledWith("a", accountIdentityFingerprint(successor.spec), "INBOX", "3");
+
+    mgr.wipeAll();
+    replacement.revoke();
+    expect(successor.spec).toMatchObject({ password: "", smtpToken: undefined });
+    successorMove("INBOX", "4");
+    expect(onVerifiedMove).toHaveBeenCalledTimes(3);
+    await mgr.closeAll();
   });
 
   it("closeAll fully retires every account's services", async () => {
