@@ -518,7 +518,8 @@ describe("SimpleIMAPService.moveEmail", () => {
   });
 
   it("moves email and returns true", async () => {
-    const svc = new SimpleIMAPService();
+    const onVerifiedMove = vi.fn();
+    const svc = new SimpleIMAPService(onVerifiedMove);
     const client = connectSvc(svc);
     seedUids(client, "INBOX", [20]);
     vi.spyOn(svc, "getEmailById").mockResolvedValue(makeEmail("20", "INBOX"));
@@ -527,18 +528,22 @@ describe("SimpleIMAPService.moveEmail", () => {
 
     expect(result).toBe(true);
     expect(client.messageMove).toHaveBeenCalledWith("20", "Trash", { uid: true });
+    expect(onVerifiedMove).toHaveBeenCalledExactlyOnceWith("INBOX", "20");
   });
 
   it("source == target is a no-op (never issues a move; guards the All Mail union)", async () => {
-    const svc = new SimpleIMAPService();
+    const onVerifiedMove = vi.fn();
+    const svc = new SimpleIMAPService(onVerifiedMove);
     const client = connectSvc(svc);
     const result = await svc.moveEmail("20", "All Mail", "All Mail");
     expect(result).toBe(true);
     expect(client.messageMove).not.toHaveBeenCalled();
+    expect(onVerifiedMove).not.toHaveBeenCalled();
   });
 
   it("from the All Mail union, files via COPY (MOVE no-ops from the union)", async () => {
-    const svc = new SimpleIMAPService();
+    const onVerifiedMove = vi.fn();
+    const svc = new SimpleIMAPService(onVerifiedMove);
     const client = connectSvc(svc);
     seedUids(client, "All Mail", [700]);
     const result = await svc.moveEmail("700", "Folders/Tech", "All Mail");
@@ -546,6 +551,7 @@ describe("SimpleIMAPService.moveEmail", () => {
     // Filed via COPY (add-label) — never MOVE, which no-ops from the union.
     expect(client.messageCopy).toHaveBeenCalledWith("700", "Folders/Tech", { uid: true });
     expect(client.messageMove).not.toHaveBeenCalled();
+    expect(onVerifiedMove).not.toHaveBeenCalled();
   });
 
   it("evicts old cache entry on move (UID is not stable across folders)", async () => {
@@ -2228,7 +2234,8 @@ describe("UID existence pre-flight: missing UIDs count as failed, not silent suc
   });
 
   it("bulkMoveEmails partial existence: present UIDs move, missing UIDs fail", async () => {
-    const svc = new SimpleIMAPService();
+    const onVerifiedMove = vi.fn();
+    const svc = new SimpleIMAPService(onVerifiedMove);
     const client = connectSvc(svc, { fetch: fetchYielding(["1", "3"]) });
     // The custom fetch override decides what the UID pre-flight returns; seed
     // the same UIDs into the honest messageMove guard so the real wire call
@@ -2240,6 +2247,7 @@ describe("UID existence pre-flight: missing UIDs count as failed, not silent suc
     expect(results.success).toBe(2);
     expect(results.failed).toBe(1);
     expect(client.messageMove).toHaveBeenCalledWith("1,3", "Archive", { uid: true });
+    expect(onVerifiedMove.mock.calls).toEqual([["Folders/BulkTestMove", "1"], ["Folders/BulkTestMove", "3"]]);
   });
 
   it("moveEmail throws when UID does not exist in sourceFolder", async () => {

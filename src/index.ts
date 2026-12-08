@@ -193,7 +193,9 @@ const config: ProtonMailConfig = {
 // transition rebinds every singleton that follows the default account.
 // Per-tool routing to a non-active account happens in the dispatcher via a
 // local shadow of these names.
-const accountManager = new AccountManager();
+const accountManager = new AccountManager((accountId, identity, folder, uid) => {
+  accountRuntime.invalidateMovedLocation(accountId, identity, folder, uid);
+});
 registerAccountManager(accountManager);
 let imapService: SimpleIMAPService = accountManager.getActive().imap;
 let smtpService: SMTPService = accountManager.getActive().smtp;
