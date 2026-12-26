@@ -291,7 +291,7 @@ function protoLabel(pc: ProtocolCheck): string {
   // boundary, but pc.error originates from a remote server and this line goes
   // straight to stdout. Matches the treatment of EscalationRecord.reason below.
   if (pc.authenticated === false) return c("yellow", "⚠ port open · auth failed" + (pc.error ? " (" + stripAnsi(pc.error) + ")" : ""));
-  return C.gray + "◐ port open · auth not tested" + C.reset;
+  return C.gray + "◐ port open · auth not tested" + (pc.error ? " (" + stripAnsi(pc.error) + ")" : "") + C.reset;
 }
 
 // ─── ANSI Interactive TUI ─────────────────────────────────────────────────────
@@ -487,7 +487,7 @@ function ansiDraw(st: AnsiState): void {
     out.push(C.bold + "  Test Connectivity\n" + C.reset);
     out.push(C.gray + "  " + "─".repeat(w - 4) + C.reset + "\n\n");
 
-    const cn = st.cfg.connection;
+    const cn = activeAccountForConnectionEdit();
     out.push(`  SMTP  ${cn.smtpHost}:${cn.smtpPort}  `);
     if (st.testResults === null) {
       out.push(C.gray + "— press T to test" + C.reset);
@@ -781,13 +781,7 @@ export async function runAnsiTUI(serverPort: number, startServerFn: (port: numbe
       if (key === "t" || key === "T") {
         st.testResults = { smtp: null, imap: null };
         redraw();
-        const cn = st.cfg.connection;
-        // Real check: TCP reachability AND a STARTTLS+AUTH probe, so a 454 /
-        // bad-password (port open, auth failing) is NOT shown as reachable.
-        const checked = await checkConnections({
-          smtpHost: cn.smtpHost, smtpPort: cn.smtpPort,
-          imapHost: cn.imapHost, imapPort: cn.imapPort,
-        });
+        const checked = await checkConnections();
         st.testResults = { smtp: checked.smtp, imap: checked.imap };
         redraw();
       }

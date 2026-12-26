@@ -5,7 +5,7 @@ Mailpouch connects AI agents to Proton Mail through Proton Bridge or to an IMAP 
 Choose what each agent can see and do. Start with basic read-only email, give one agent permission to archive messages, or let a second run analytics. Changes apply without restarting Mailpouch. Each client has a separate approval and audit trail.
 
 [![CI](https://github.com/chandshy/mailpouch/actions/workflows/ci.yml/badge.svg)](https://github.com/chandshy/mailpouch/actions/workflows/ci.yml)
-[![npm version](https://img.shields.io/badge/npm-v4.2.0-blue.svg)](https://www.npmjs.com/package/mailpouch)
+[![npm version](https://img.shields.io/badge/npm-v4.2.1-blue.svg)](https://www.npmjs.com/package/mailpouch)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.0.0-brightgreen.svg)](https://nodejs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-6.0-blue.svg)](https://www.typescriptlang.org/)
@@ -506,6 +506,8 @@ Tabs:
 - **Permissions** — preset selector, per-tool enable/rate-limit toggles, tool-tier (`core` / `extended` / `complete`), destructive-confirm toggle
 - **Agents** — per-client (OAuth `client_id`) approvable grants with folder allowlists, IP pins, per-tool rate caps, expiry, and account binding
 - **Status** — server info, MCP config snippet, live connectivity check, escalation audit log, config reset
+
+**Setup → Test Connections** and **Status → Check Now** test SMTP and IMAP with the active account’s saved credentials. Each protocol shows **Connected** only after a successful login. An open port with **auth failed** means the login check failed. **Auth not tested** means the check was skipped. Save any changed server, port or login details before testing. The browser never needs to retrieve a saved password.
 
 Pending escalation requests appear as a full-page banner above the tabs. A **Logs** tab appears automatically when debug mode is enabled. Most settings changes propagate to the running MCP server within 15 s; active-account switching explicitly reports when a restart is required.
 

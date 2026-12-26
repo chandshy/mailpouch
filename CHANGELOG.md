@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.2.1] — 2026-12-26
+
+### Fixed
+
+- Test Connections, Check Now and the terminal connectivity test use the active account’s saved credentials for SMTP and IMAP. Older single-account profiles still work.
+- Setup preserves saved hosts and ports when opened. Switching accounts refreshes the connection fields and clears results from the previous account.
+- A changed server or port receives only a reachability check until you save it. Settings explains skipped logins and updates the running service’s SMTP status after a login check for the same account.
+
 ## [4.2.0] — 2026-12-26
 
 ### Added

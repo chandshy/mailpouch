@@ -629,6 +629,8 @@ export interface ServerSecurityOptions {
    * field the singleton probe relies on, so the shape stays back-compatible.)
    */
   onStatus?: () => { connected: boolean; account: string; pendingCount: number; activeCount: number };
+  /** Refresh the daemon's last SMTP result only for the same running mailbox. */
+  onSmtpCheck?: (accountId: string, connected: boolean) => void;
 }
 
 // ── /agent-setup — integration reference for AI clients ─────────────────
@@ -1813,7 +1815,14 @@ export function createSettingsServer(secOpts: ServerSecurityOptions): http.Serve
         // throttle / wrong Bridge password) is NOT reported as a green
         // "reachable". `smtp`/`imap` stay as the reachability booleans for
         // backward compatibility; `smtpAuth`/`imapAuth` carry the auth verdict.
-        const checked = await checkConnections({ smtpHost, smtpPort, imapHost, imapPort });
+        const checked = await checkConnections({
+          smtpHost, smtpPort, imapHost, imapPort,
+          onSmtpCheck: (tested, connected) => {
+            if (secOpts.onSmtpCheck && getAccountManager()?.matchesActiveSmtp(tested)) {
+              secOpts.onSmtpCheck(tested.id, connected);
+            }
+          },
+        });
         json(res, 200, {
           smtp: checked.smtp.reachable,
           imap: checked.imap.reachable,
@@ -2966,11 +2975,7 @@ export async function startSettingsServer(
   port  = 8766,
   lan   = false,
   quiet = false,
-  opts: {
-    onRestartRequested?: () => void;
-    onShutdownRequested?: () => void;
-    onStatus?: () => { connected: boolean; account: string; pendingCount: number; activeCount: number };
-  } = {},
+  opts: Pick<ServerSecurityOptions, "onRestartRequested" | "onShutdownRequested" | "onStatus" | "onSmtpCheck"> = {},
 ): Promise<{ scheme: "http" | "https"; stop: () => Promise<void> }> {
   const bindHost    = lan ? "0.0.0.0" : "127.0.0.1";
   const lanIP       = lan ? getPrimaryLanIP() : "";

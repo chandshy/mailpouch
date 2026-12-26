@@ -6,23 +6,23 @@
 // wrong Bridge password) was still reported as "✅ Reachable" — a false green.
 // This module distinguishes:
 //   • reachable      — the TCP port answered
-//   • authenticated  — STARTTLS + LOGIN/AUTH actually succeeded (null = not
-//                      attempted: unreachable, or no credentials configured)
+//   • authenticated  — TLS + LOGIN/AUTH actually succeeded (null = not attempted)
 // so the UI can never show a working/green state while auth is failing.
 
 import { Socket } from "net";
 import { ImapFlow } from "imapflow";
 import nodemailer from "nodemailer";
 import { buildBridgeTlsConfig } from "../services/bridge-tls.js";
-import { loadConfig, loadCredentialsFromKeychain } from "../config/loader.js";
+import type { AccountSpec } from "../accounts/types.js";
+import { readRegistryWithSecrets } from "../accounts/registry.js";
 import { sanitizeText } from "./security.js";
 
 export interface ProtocolCheck {
   /** The TCP port accepted a connection. */
   reachable: boolean;
-  /** STARTTLS + AUTH succeeded. null = not attempted (unreachable, or no creds). */
+  /** TLS + AUTH succeeded. null = not attempted. */
   authenticated: boolean | null;
-  /** Short human-readable failure reason when authenticated === false. */
+  /** Short human-readable reason when authentication failed or was skipped. */
   error: string | null;
 }
 
@@ -105,7 +105,7 @@ async function settleWithin<T>(p: Promise<T>, ms: number): Promise<{ state: "ok"
 
 export async function probeImap(
   host: string, port: number, user: string, pass: string,
-  certPath: string, allowInsecure: boolean, timeoutMs = DEFAULT_TIMEOUT_MS,
+  certPath: string, allowInsecure: boolean, timeoutMs = DEFAULT_TIMEOUT_MS, secure = !isLocalhost(host),
 ): Promise<ProtocolCheck> {
   if (!isAllowedProbeHost(host)) return { reachable: false, authenticated: null, error: "host not permitted (must be localhost or private LAN)" };
   const reachable = await tcpReachable(host, port, Math.min(5000, timeoutMs));
@@ -115,7 +115,7 @@ export async function probeImap(
   try { tls = bridgeTls(host, certPath, allowInsecure); }
   catch (e) { return { reachable: true, authenticated: false, error: shortError(e) }; }
   const client = new ImapFlow({
-    host, port, secure: !isLocalhost(host), auth: { user, pass }, tls,
+    host, port, secure, doSTARTTLS: !secure, auth: { user, pass }, tls,
     logger: false, disableAutoIdle: true,
     connectionTimeout: timeoutMs, greetingTimeout: timeoutMs, socketTimeout: timeoutMs,
   } as ConstructorParameters<typeof ImapFlow>[0]);
@@ -135,7 +135,7 @@ export async function probeImap(
 
 export async function probeSmtp(
   host: string, port: number, user: string, pass: string,
-  certPath: string, allowInsecure: boolean, timeoutMs = DEFAULT_TIMEOUT_MS,
+  certPath: string, allowInsecure: boolean, timeoutMs = DEFAULT_TIMEOUT_MS, secure = false,
 ): Promise<ProtocolCheck> {
   if (!isAllowedProbeHost(host)) return { reachable: false, authenticated: null, error: "host not permitted (must be localhost or private LAN)" };
   const reachable = await tcpReachable(host, port, Math.min(5000, timeoutMs));
@@ -145,7 +145,7 @@ export async function probeSmtp(
   try { tls = bridgeTls(host, certPath, allowInsecure); }
   catch (e) { return { reachable: true, authenticated: false, error: shortError(e) }; }
   const transport = nodemailer.createTransport({
-    host, port, secure: false, requireTLS: isLocalhost(host),
+    host, port, secure, requireTLS: !secure,
     auth: { user, pass }, tls,
     connectionTimeout: timeoutMs, greetingTimeout: timeoutMs, socketTimeout: timeoutMs,
   });
@@ -157,30 +157,36 @@ export async function probeSmtp(
   } finally { try { transport.close(); } catch { /* ignore */ } }
 }
 
-/** Run both probes. Host/port default to the saved config; credentials + TLS
- *  always come from the saved config/keychain (the form never carries the
- *  password). Pass overrides to test edited-but-unsaved host/port values. */
-export async function checkConnections(opts?: {
+/** Use the same detached account and credential resolution as AccountManager.
+ * The form may test an edited address, but only a saved endpoint gets a login. */
+export async function checkConnections(opts: {
   smtpHost?: string; smtpPort?: number; imapHost?: string; imapPort?: number;
-}): Promise<ConnectionCheckResult> {
-  const cn = loadConfig()?.connection ?? ({} as Record<string, unknown>);
-  let pass = (cn.password as string) || "";
-  try {
-    const kc = await loadCredentialsFromKeychain();
-    if (kc && kc.storage !== "decrypt-failed" && kc.password) pass = kc.password;
-  } catch { /* fall back to config-file value */ }
+  /** In-process only. Never include the tested credentials in the result. */
+  onSmtpCheck?: (tested: Readonly<AccountSpec>, authenticated: boolean) => void;
+} = {}): Promise<ConnectionCheckResult> {
+  const registry = await readRegistryWithSecrets({ activeOnly: true });
+  const account = registry.accounts.find(a => a.id === registry.activeAccountId);
+  if (!account) throw new Error("No active mail account is configured.");
 
-  const user = (cn.username as string) || "";
-  const certPath = (cn.bridgeCertPath as string) || "";
-  const allowInsecure = (cn.allowInsecureBridge as boolean) ?? false;
-  const smtpHost = opts?.smtpHost ?? (cn.smtpHost as string) ?? "localhost";
-  const smtpPort = opts?.smtpPort ?? (cn.smtpPort as number) ?? 1025;
-  const imapHost = opts?.imapHost ?? (cn.imapHost as string) ?? "localhost";
-  const imapPort = opts?.imapPort ?? (cn.imapPort as number) ?? 1143;
+  const check = async (protocol: "smtp" | "imap"): Promise<ProtocolCheck> => {
+    const savedHost = account[`${protocol}Host`];
+    const savedPort = account[`${protocol}Port`];
+    const host = opts[`${protocol}Host`] ?? savedHost;
+    const port = opts[`${protocol}Port`] ?? savedPort;
+    if (host !== savedHost || port !== savedPort) {
+      const reachable = await tcpReachable(host, port);
+      return { reachable, authenticated: null, error: reachable ? "save the server and port to test login" : null };
+    }
+    // Match SMTPService: a direct SMTP token never replaces a Bridge password.
+    const password = protocol === "smtp" && !isLocalhost(host) && account.smtpToken
+      ? account.smtpToken : account.password;
+    const probe = protocol === "smtp" ? probeSmtp : probeImap;
+    return probe(host, port, account.username, password, account.bridgeCertPath ?? "",
+      account.allowInsecureBridge === true || process.env.MAILPOUCH_INSECURE_BRIDGE === "1",
+      DEFAULT_TIMEOUT_MS, account.tlsMode === "ssl");
+  };
 
-  const [smtp, imap] = await Promise.all([
-    probeSmtp(smtpHost, smtpPort, user, pass, certPath, allowInsecure),
-    probeImap(imapHost, imapPort, user, pass, certPath, allowInsecure),
-  ]);
+  const [smtp, imap] = await Promise.all([check("smtp"), check("imap")]);
+  if (smtp.authenticated !== null) opts.onSmtpCheck?.(account, smtp.authenticated);
   return { smtp, imap };
 }

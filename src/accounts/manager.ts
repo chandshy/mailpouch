@@ -285,6 +285,12 @@ export class AccountManager extends EventEmitter {
     return svcs;
   }
 
+  /** Ignore late login results after an account switch or a change of credentials. */
+  matchesActiveSmtp(tested: Readonly<AccountSpec>): boolean {
+    const active = this.perAccount.get(this._activeAccountId)?.spec;
+    return !!active && active.id === tested.id && !hasSmtpConnectionSettingsChange(active, tested);
+  }
+
   /** Services for a specific account (by id). Throws on unknown id. */
   getForAccount(accountId: string): AccountServices {
     const svcs = this.perAccount.get(accountId);

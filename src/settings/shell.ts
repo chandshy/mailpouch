@@ -123,6 +123,7 @@ ${buildStyles(cspNonce)}
   let toolRate       = {};
   let customSnapshot = null; // saved custom tool state, keyed by tool name
   let _accountsById  = {};
+  let mailboxRevision = 0;
   let __mpReloading  = false;
   let __mpLanSessionNoticeShown = false;
   // Empty auxiliary-secret inputs normally mean "not disclosed; retain".
@@ -415,12 +416,19 @@ ${buildStyles(cspNonce)}
   }
 
   // ══ ACCOUNTS TAB LOGIC ═══════════════════════════════════════════════════
-  async function refreshAccounts() {
+  async function refreshAccounts(editedId) {
     const r = await fetch('/api/accounts');
     const body = await r.json();
     const list = document.getElementById('accounts-list');
     const rows = body.accounts || [];
     const activeId = body.activeAccountId;
+    // Refresh only the mailbox fields. Leave drafts on other tabs intact.
+    if (cfg && rows.length) {
+      const changed = (activeMailbox(cfg).id || 'primary') !== activeId || editedId === activeId;
+      cfg.activeAccountId = activeId;
+      cfg.accounts = rows;
+      if (changed) populateMailbox(activeMailbox(cfg));
+    }
     if (!rows.length) {
       list.innerHTML = '<div class="hint" style="text-align:center;padding:30px">No accounts configured.</div>';
       return;
@@ -531,7 +539,7 @@ ${buildStyles(cspNonce)}
     }
     const result = await r.json().catch(() => null);
     closeAccountForm();
-    refreshAccounts();
+    await refreshAccounts(id);
     if (result?.restartRequired === true) {
       toast('Account saved. Restart the MCP server before using this change.', 'ok');
     } else {
@@ -556,6 +564,7 @@ ${buildStyles(cspNonce)}
           toast('Activate failed: ' + (result?.error || r.status), 'err');
           return;
         }
+        await refreshAccounts(id);
         // Fail closed: a successful response without an explicit false
         // cannot prove that this process rebound every account-scoped service.
         if (result?.restartRequired !== false) {
@@ -563,7 +572,6 @@ ${buildStyles(cspNonce)}
         } else {
           toast('Active account switched. New tool calls now use it by default.', 'ok');
         }
-        refreshAccounts();
       },
     });
   }
@@ -1267,10 +1275,24 @@ ${buildStyles(cspNonce)}
     }
   }
 
-  function populateSetup(c) {
-    if (!c) return;
-    syncIntegrationPanel(c);
-    const cn = c.connection || {};
+  function activeMailbox(c) {
+    return c?.accounts?.find(a => a.id === c.activeAccountId) || c?.accounts?.[0] || c?.connection || {};
+  }
+
+  function populateMailbox(cn) {
+    // Discard old credentials and in-flight verdicts when changing accounts.
+    mailboxRevision++;
+    set('password', '');
+    set('smtp-token', '');
+    for (const id of ['test-result', 'status-check-result', 'smtp-check-status', 'imap-check-status']) {
+      const el = document.getElementById(id);
+      if (el) el.textContent = '';
+    }
+    const results = document.getElementById('connectivity-results');
+    if (results) results.style.display = 'none';
+    if (!_tabLoaded.has('setup')) return;
+    // Mode buttons supply defaults when clicked. Saved endpoints take precedence here.
+    setMode((cn.smtpHost || '').includes('protonmail') ? 'direct' : 'bridge');
     set('username',    cn.username || '');
     set('smtp-host',   cn.smtpHost || 'localhost');
     set('smtp-port',   cn.smtpPort || 1025);
@@ -1278,10 +1300,27 @@ ${buildStyles(cspNonce)}
     set('imap-port',   cn.imapPort || 1143);
     set('bridge-cert', cn.bridgeCertPath || '');
     set('bridge-path', cn.bridgePath || '');
-    document.getElementById('debug-mode').checked = !!cn.debug;
     document.getElementById('auto-start-bridge').checked = !!cn.autoStartBridge;
     var insecureEl = document.getElementById('allow-insecure-bridge');
     if (insecureEl) insecureEl.checked = !!cn.allowInsecureBridge;
+    // TLS mode select
+    var tlsModeEl = document.getElementById('tls-mode');
+    if (tlsModeEl) tlsModeEl.value = cn.tlsMode || 'starttls';
+
+    // SMTP token visibility
+    updateSmtpTokenVisibility();
+
+    // TLS warning banner
+    var tlsWarn = document.getElementById('tls-warning');
+    if (tlsWarn) tlsWarn.style.display = (!cn.bridgeCertPath) ? '' : 'none';
+  }
+
+  function populateSetup(c) {
+    if (!c) return;
+    syncIntegrationPanel(c);
+    populateMailbox(activeMailbox(c));
+    const cn = c.connection || {};
+    document.getElementById('debug-mode').checked = !!cn.debug;
     var confirmEl = document.getElementById('require-destructive-confirm');
     if (confirmEl) confirmEl.checked = c.requireDestructiveConfirm !== false;
     var desktopNotifEl = document.getElementById('desktop-notifications');
@@ -1300,20 +1339,6 @@ ${buildStyles(cspNonce)}
     set('settings-port', c.settingsPort || 8766);
     checkPortMismatch();
     const logsTabBtn = document.getElementById('logs-tab-btn'); if (logsTabBtn) logsTabBtn.style.display = cn.debug ? '' : 'none';
-    const isDirect = (cn.smtpHost || '').includes('protonmail');
-    setMode(isDirect ? 'direct' : 'bridge');
-
-    // TLS mode select
-    var tlsModeEl = document.getElementById('tls-mode');
-    if (tlsModeEl) tlsModeEl.value = cn.tlsMode || 'starttls';
-
-    // SMTP token visibility
-    updateSmtpTokenVisibility();
-
-    // TLS warning banner
-    var tlsWarn = document.getElementById('tls-warning');
-    if (tlsWarn) tlsWarn.style.display = (!cn.bridgeCertPath) ? '' : 'none';
-
     // Credential storage row in status tab
     var credStorageEl = document.getElementById('info-credential-storage');
     if (credStorageEl) {
@@ -1540,6 +1565,7 @@ ${buildStyles(cspNonce)}
     const res = document.getElementById('test-result');
     btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>';
     res.textContent = 'Testing…';
+    const revision = mailboxRevision;
 
     async function _runTest() {
       const r = await fetch('/api/test-connection', {
@@ -1550,11 +1576,14 @@ ${buildStyles(cspNonce)}
           imapHost: get('imap-host'), imapPort: parseInt(get('imap-port'), 10),
         }),
       });
-      return r.json();
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error || 'Connection test failed.');
+      return data;
     }
 
     try {
       let data = await _runTest();
+      if (revision !== mailboxRevision) return;
 
       // If not reachable, try to start Bridge then re-test
       if (!data.smtp || !data.imap) {
@@ -1566,6 +1595,7 @@ ${buildStyles(cspNonce)}
           body: '{}',
         });
         const startD = await startR.json();
+        if (revision !== mailboxRevision) return;
         if (startD.error) {
           res.textContent = '⚠️ ' + startD.error;
           res.style.color = 'var(--danger)';
@@ -1573,6 +1603,7 @@ ${buildStyles(cspNonce)}
         }
         res.textContent = 'Re-testing…';
         data = await _runTest();
+        if (revision !== mailboxRevision) return;
       }
 
       var ss = connStatusText(data.smtp, data.smtpAuth);
@@ -1583,6 +1614,7 @@ ${buildStyles(cspNonce)}
       var anyUnreachable = !data.smtp || !data.imap;
       res.style.color = bothAuthed ? 'var(--success)' : (anyUnreachable ? 'var(--danger)' : 'var(--warning, #b26a00)');
     } catch(e) {
+      if (revision !== mailboxRevision) return;
       res.textContent = 'Error: ' + e.message;
       res.style.color = 'var(--danger)';
     } finally {
@@ -2174,7 +2206,7 @@ ${buildStyles(cspNonce)}
     if (!reachable) return { text: '❌ Unreachable', color: 'var(--danger)' };
     if (auth && auth.authenticated === true) return { text: '✅ Connected', color: 'var(--success)' };
     if (auth && auth.authenticated === false) return { text: '⚠ Port open · auth failed' + (auth.error ? ' (' + auth.error + ')' : ''), color: 'var(--warning, #b26a00)' };
-    return { text: '◐ Port open · auth not tested', color: 'var(--muted)' };
+    return { text: '◐ Port open · auth not tested' + (auth?.error ? ' (' + auth.error + ')' : ''), color: 'var(--muted)' };
   }
 
   async function runStatusCheck() {
@@ -2183,8 +2215,9 @@ ${buildStyles(cspNonce)}
     const results = document.getElementById('connectivity-results');
     btn.disabled = true; btn.innerHTML = '<span class="spinner-dark"></span>';
     res.textContent = 'Checking…'; results.style.display = 'none';
+    const revision = mailboxRevision;
     try {
-      const c = (cfg && cfg.connection) || {};
+      const c = activeMailbox(cfg);
       const r = await fetch('/api/test-connection', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF },
@@ -2194,6 +2227,8 @@ ${buildStyles(cspNonce)}
         }),
       });
       const data = await r.json();
+      if (revision !== mailboxRevision) return;
+      if (!r.ok) throw new Error(data.error || 'Connection test failed.');
       var ss = connStatusText(data.smtp, data.smtpAuth);
       var iss = connStatusText(data.imap, data.imapAuth);
       document.getElementById('smtp-check-status').textContent = ss.text;
@@ -2202,6 +2237,7 @@ ${buildStyles(cspNonce)}
       document.getElementById('imap-check-status').style.color = iss.color;
       results.style.display = ''; res.textContent = '';
     } catch(e) {
+      if (revision !== mailboxRevision) return;
       res.textContent = 'Error: ' + e.message;
     } finally {
       btn.disabled = false; btn.textContent = 'Check Now';

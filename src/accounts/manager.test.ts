@@ -120,6 +120,18 @@ describe("AccountManager", () => {
     expect(mgr.getActive().spec.id).toBe("b");
   });
 
+  it("accepts login results only for the current active SMTP settings", async () => {
+    const tested = mkSpec("a");
+    mockRegistry.value = { accounts: [tested, mkSpec("b")], activeAccountId: "a" };
+    const mgr = new AccountManager();
+    expect(mgr.matchesActiveSmtp({ ...tested })).toBe(true);
+    expect(mgr.matchesActiveSmtp({ ...tested, password: "rotated" })).toBe(false);
+    expect(mgr.matchesActiveSmtp({ ...tested, smtpPort: 465 })).toBe(false);
+    expect(mgr.matchesActiveSmtp({ ...tested, tlsMode: "ssl" })).toBe(false);
+    await mgr.setActive("b");
+    expect(mgr.matchesActiveSmtp(tested)).toBe(false);
+  });
+
   it("falls back to the first account when the registry points at an unknown id", () => {
     mockRegistry.value = {
       accounts: [mkSpec("a"), mkSpec("b")],

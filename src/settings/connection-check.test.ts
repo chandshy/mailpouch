@@ -7,7 +7,21 @@
  * (auth not attempted), not false.
  */
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ImapFlow } from "imapflow";
+import nodemailer from "nodemailer";
+import { defaultConfig, loadConfig, saveConfig } from "../config/loader.js";
+import { loadAccountCredentials, loadCredentials } from "../security/keychain.js";
+import { CredentialEncryption } from "../crypto/credential-encryption.js";
+import type { AccountSpec } from "../accounts/types.js";
+
+vi.mock("../security/keychain.js", () => ({
+  loadAccountCredentials: vi.fn(),
+  loadCredentials: vi.fn(),
+}));
 
 // Toggle network behaviour per test via globals the mocks read.
 declare global {
@@ -50,16 +64,16 @@ vi.mock("imapflow", () => {
 
 vi.mock("nodemailer", () => ({
   default: {
-    createTransport: () => ({
+    createTransport: vi.fn(() => ({
       verify: () => globalThis.__smtpAuthOk
         ? Promise.resolve(true)
         : Promise.reject(Object.assign(new Error("Invalid login"), { responseCode: 454, response: "454 4.7.0 invalid username or password" })),
       close: () => { /* noop */ },
-    }),
+    })),
   },
 }));
 
-import { probeImap, probeSmtp, isAllowedProbeHost } from "./connection-check.js";
+import { checkConnections, probeImap, probeSmtp, isAllowedProbeHost } from "./connection-check.js";
 
 beforeEach(() => {
   globalThis.__tcpOk = true;
@@ -170,5 +184,191 @@ describe("SSRF guard — connection probes only target localhost / private LAN",
     expect(im).toEqual({ reachable: false, authenticated: null, error: "host not permitted (must be localhost or private LAN)" });
     expect(sm.reachable).toBe(false);
     expect(sm.authenticated).toBe(null);
+  });
+});
+
+describe("checkConnections uses the active mail account", () => {
+  let home: string;
+  const primary: AccountSpec = {
+    id: "primary", name: "Personal", providerType: "proton-bridge",
+    username: "primary@example.invalid", password: "",
+    smtpHost: "127.0.0.1", smtpPort: 1025, imapHost: "127.0.0.1", imapPort: 1143,
+    allowInsecureBridge: true, tlsMode: "starttls",
+  };
+  const work: AccountSpec = {
+    ...primary, id: "work", name: "Work", username: "work@example.invalid",
+    smtpPort: 1125, imapPort: 1243,
+  };
+  function legacyProfile() {
+    const config = defaultConfig();
+    Object.assign(config.connection, {
+      username: primary.username, password: "", allowInsecureBridge: true,
+      smtpHost: primary.smtpHost, smtpPort: primary.smtpPort,
+      imapHost: primary.imapHost, imapPort: primary.imapPort,
+    });
+    return config;
+  }
+  function profile(active: AccountSpec) {
+    // A different legacy mirror must never supply the active account's credentials.
+    const config = legacyProfile();
+    config.accounts = [primary, work].map(account => ({ ...account }));
+    config.activeAccountId = active.id;
+    return config;
+  }
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), "mailpouch-connection-"));
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    vi.stubEnv("MAILPOUCH_CONFIG", join(home, "profile.json"));
+    vi.clearAllMocks();
+    vi.mocked(loadAccountCredentials).mockResolvedValue(null);
+    vi.mocked(loadCredentials).mockResolvedValue(null);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("authenticates both protocols from the primary slot when the legacy slot is empty", async () => {
+    saveConfig(profile(primary));
+    vi.mocked(loadAccountCredentials).mockImplementation(async id =>
+      id === "primary" ? { password: "primary-pass", smtpToken: "not-for-bridge" } : null);
+    const onSmtpCheck = vi.fn();
+    const checked = await checkConnections({ onSmtpCheck });
+    expect(onSmtpCheck).toHaveBeenCalledWith(expect.objectContaining({ id: "primary" }), true);
+    expect(checked.smtp.authenticated).toBe(true);
+    expect(checked.imap.authenticated).toBe(true);
+    const auth = { user: primary.username, pass: "primary-pass" };
+    expect(nodemailer.createTransport).toHaveBeenCalledWith(expect.objectContaining({ auth, requireTLS: true }));
+    expect(ImapFlow).toHaveBeenCalledWith(expect.objectContaining({ auth, secure: false, doSTARTTLS: true }));
+    expect(loadAccountCredentials).toHaveBeenCalledTimes(1);
+    expect(loadAccountCredentials).toHaveBeenCalledWith("primary");
+    expect(loadConfig()!.accounts![0].password).toBe("");
+    expect(JSON.stringify(checked)).not.toContain("primary-pass");
+  });
+
+  it("uses the selected account's endpoints, username, TLS policy and password after a switch", async () => {
+    vi.mocked(loadAccountCredentials).mockImplementation(async id =>
+      ({ password: id + "-pass", smtpToken: "" }));
+    vi.mocked(loadCredentials).mockResolvedValue({ password: "old-pass", smtpToken: "" });
+    const config = profile(primary);
+    config.connection.allowInsecureBridge = false;
+    saveConfig(config);
+    await checkConnections();
+    config.activeAccountId = "work";
+    saveConfig(config);
+    const checked = await checkConnections();
+    expect(checked.imap.authenticated).toBe(true);
+    expect(checked.smtp.authenticated).toBe(true);
+    const auth = { user: work.username, pass: "work-pass" };
+    expect(ImapFlow).toHaveBeenLastCalledWith(expect.objectContaining({ auth, host: work.imapHost, port: work.imapPort }));
+    expect(nodemailer.createTransport).toHaveBeenLastCalledWith(expect.objectContaining({ auth, host: work.smtpHost, port: work.smtpPort }));
+  });
+
+  it("does not borrow the primary or legacy password for a second account", async () => {
+    saveConfig(profile(work));
+    vi.mocked(loadAccountCredentials).mockImplementation(async id =>
+      id === "primary" ? { password: "primary-pass", smtpToken: "" } : null);
+    vi.mocked(loadCredentials).mockResolvedValue({ password: "legacy-pass", smtpToken: "" });
+    const checked = await checkConnections();
+    expect(checked.imap).toMatchObject({ reachable: true, authenticated: null });
+    expect(checked.smtp).toMatchObject({ reachable: true, authenticated: null });
+    expect(loadCredentials).not.toHaveBeenCalled();
+    expect(ImapFlow).not.toHaveBeenCalled();
+    expect(nodemailer.createTransport).not.toHaveBeenCalled();
+  });
+
+  it("uses implicit TLS and the direct SMTP token only on the saved non-Bridge server", async () => {
+    const config = profile(work);
+    Object.assign(config.accounts![1], {
+      smtpHost: "192.168.1.15", smtpPort: 465, imapPort: 993, tlsMode: "ssl",
+    });
+    saveConfig(config);
+    vi.mocked(loadAccountCredentials).mockResolvedValue({ password: "imap-pass", smtpToken: "smtp-token" });
+    const checked = await checkConnections();
+    expect(checked.smtp.authenticated).toBe(true);
+    expect(checked.imap.authenticated).toBe(true);
+    expect(nodemailer.createTransport).toHaveBeenCalledWith(expect.objectContaining({
+      auth: { user: work.username, pass: "smtp-token" }, secure: true, requireTLS: false,
+    }));
+    expect(ImapFlow).toHaveBeenCalledWith(expect.objectContaining({
+      auth: { user: work.username, pass: "imap-pass" }, secure: true, doSTARTTLS: false,
+    }));
+  });
+
+  it("reports a rejected account login even when a legacy password exists", async () => {
+    saveConfig(profile(primary));
+    vi.mocked(loadAccountCredentials).mockResolvedValue({ password: "account-pass", smtpToken: "" });
+    vi.mocked(loadCredentials).mockResolvedValue({ password: "old-pass", smtpToken: "" });
+    globalThis.__smtpAuthOk = false;
+    const onSmtpCheck = vi.fn();
+    const checked = await checkConnections({ onSmtpCheck });
+    expect(checked.smtp).toMatchObject({ reachable: true, authenticated: false });
+    expect(checked.imap.authenticated).toBe(true);
+    expect(onSmtpCheck).toHaveBeenCalledWith(expect.objectContaining({ id: "primary" }), false);
+    expect(nodemailer.createTransport).toHaveBeenCalledTimes(1);
+    expect(nodemailer.createTransport).toHaveBeenCalledWith(expect.objectContaining({
+      auth: { user: primary.username, pass: "account-pass" },
+    }));
+  });
+
+  it("keeps legacy primary credentials working without a registry", async () => {
+    const config = legacyProfile();
+    saveConfig(config);
+    vi.mocked(loadCredentials).mockResolvedValue({ password: "legacy-pass", smtpToken: "" });
+    const checked = await checkConnections();
+    expect(checked.smtp.authenticated).toBe(true);
+    expect(checked.imap.authenticated).toBe(true);
+    expect(ImapFlow).toHaveBeenCalledWith(expect.objectContaining({
+      auth: { user: primary.username, pass: "legacy-pass" },
+    }));
+  });
+
+  it("retains encrypted single-account login and refuses a failed decryption", async () => {
+    vi.stubEnv("MAILPOUCH_MACHINE_SECRET", "connection-check-test-secret");
+    const config = legacyProfile();
+    config.connection.passwordEncrypted = CredentialEncryption.encrypt("file-pass");
+    saveConfig(config);
+    expect((await checkConnections()).imap.authenticated).toBe(true);
+    expect(ImapFlow).toHaveBeenCalledWith(expect.objectContaining({
+      auth: { user: primary.username, pass: "file-pass" },
+    }));
+    const bytes = Buffer.from(config.connection.passwordEncrypted.encryptedData, "base64");
+    bytes[0] ^= 1;
+    config.connection.passwordEncrypted.encryptedData = bytes.toString("base64");
+    config.connection.password = "must-not-be-used";
+    saveConfig(config);
+    const checked = await checkConnections();
+    expect(checked.imap.authenticated).toBeNull();
+    expect(checked.smtp.authenticated).toBeNull();
+    expect(ImapFlow).toHaveBeenCalledTimes(1);
+    expect(nodemailer.createTransport).toHaveBeenCalledTimes(1);
+  });
+
+  it("honors reset quarantine without accessing stale keychain entries", async () => {
+    const config = profile(primary);
+    config.keychainMailboxCredentialsQuarantined = true;
+    saveConfig(config);
+    const checked = await checkConnections();
+    expect(loadAccountCredentials).not.toHaveBeenCalled();
+    expect(loadCredentials).not.toHaveBeenCalled();
+    expect(checked.smtp.authenticated).toBeNull();
+    expect(checked.imap.authenticated).toBeNull();
+  });
+
+  it("keeps a changed destination reachability-only and still checks the saved endpoint", async () => {
+    const config = profile(work);
+    config.accounts![1].password = "stored-pass";
+    saveConfig(config);
+    const onSmtpCheck = vi.fn();
+    const checked = await checkConnections({ smtpPort: primary.smtpPort, onSmtpCheck });
+    expect(onSmtpCheck).not.toHaveBeenCalled();
+    expect(checked.smtp).toMatchObject({ reachable: true, authenticated: null });
+    expect(checked.smtp.error).toMatch(/save/i);
+    expect(nodemailer.createTransport).not.toHaveBeenCalled();
+    expect(checked.imap.authenticated).toBe(true);
+    expect(ImapFlow).toHaveBeenCalledWith(expect.objectContaining({
+      auth: { user: work.username, pass: "stored-pass" },
+    }));
   });
 });

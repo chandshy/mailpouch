@@ -2734,6 +2734,14 @@ async function _startSettingsServerDaemon(): Promise<void> {
         const { scheme, stop } = await startSettingsServer(port, false, true /* quiet */, {
           onRestartRequested: () => setImmediate(() => gracefulShutdown("update_restart")),
           onShutdownRequested: () => setImmediate(() => gracefulShutdown("ui-shutdown").catch(() => process.exit(1))),
+          // A manual login check supersedes a failed startup probe while
+          // Bridge was still loading the account. Never infer login from TCP.
+          onSmtpCheck: (accountId, connected) => {
+            const status = { connected, lastCheck: new Date() };
+            accountRuntime.setSmtpStatus(accountId, status);
+            sharedState.smtpStatus = status;
+            _rebuildTray();
+          },
           // Live snapshot for GET /api/status so `mailpouch status` reads the
           // running instance's authoritative connection + agent state.
           onStatus: () => ({

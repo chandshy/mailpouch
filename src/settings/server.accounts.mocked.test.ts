@@ -7,8 +7,10 @@ const mocks = vi.hoisted(() => ({
     rebuildFromRegistryAsync: () => Promise<void>;
     activeAccountId: () => string;
     connectAccount: (accountId: string) => Promise<void>;
+    matchesActiveSmtp?: (tested: unknown) => boolean;
   } | null,
   readRegistry: vi.fn(),
+  readRegistryWithSecrets: vi.fn(),
   createAccount: vi.fn(),
   updateAccount: vi.fn(),
   deleteAccount: vi.fn(),
@@ -17,6 +19,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../accounts/registry.js", () => ({
   readRegistry: mocks.readRegistry,
+  readRegistryWithSecrets: mocks.readRegistryWithSecrets,
   createAccount: mocks.createAccount,
   updateAccount: mocks.updateAccount,
   deleteAccount: mocks.deleteAccount,
@@ -27,6 +30,16 @@ vi.mock("../accounts/manager.js", () => ({
   getAccountManager: () => mocks.manager,
 }));
 
+vi.mock("imapflow", () => ({
+  ImapFlow: class {
+    async connect() {}
+    async logout() {}
+  },
+}));
+vi.mock("nodemailer", () => ({
+  default: { createTransport: () => ({ verify: async () => true, close: () => {} }) },
+}));
+
 let createSettingsServer: typeof import("./server.js").createSettingsServer;
 
 beforeAll(async () => {
@@ -35,6 +48,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   mocks.manager = null;
+  mocks.readRegistryWithSecrets.mockReset();
   mocks.readRegistry.mockReset();
   mocks.readRegistry.mockReturnValue({ accounts: [{ id: "account-a" }], activeAccountId: "account-a" });
   mocks.createAccount.mockReset();
@@ -85,6 +99,42 @@ async function activate(port: number, csrf: string): Promise<{ status: number; b
   });
   return { status: response.status, body: JSON.parse(response.body) as Record<string, unknown> };
 }
+
+describe("active-account connection check", () => {
+  it("returns just the two login verdicts and refreshes only the matching mailbox", async () => {
+    const onSmtpCheck = vi.fn();
+    const server = createSettingsServer({ port: 8765, lan: false, accessToken: null, scheme: "http", onSmtpCheck });
+    const { port, close } = await listen(server);
+    try {
+      // The local listener accepts the initial TCP probes. Mail transports are mocked.
+      const endpoints = { smtpHost: "127.0.0.1", smtpPort: port, imapHost: "127.0.0.1", imapPort: port };
+      const account = { id: "work", username: "work@example.test", password: "test-only", allowInsecureBridge: true, ...endpoints };
+      mocks.readRegistryWithSecrets.mockResolvedValue({ accounts: [account], activeAccountId: account.id });
+      const matchesActiveSmtp = vi.fn().mockReturnValueOnce(true).mockReturnValueOnce(false);
+      mocks.manager = {
+        matchesActiveSmtp, activeAccountId: () => account.id,
+        rebuildFromRegistryAsync: vi.fn(), connectAccount: vi.fn(),
+      };
+      const csrf = await csrfFrom(port);
+      const test = () => request(port, "POST", "/api/test-connection", {
+        "x-csrf-token": csrf, "content-type": "application/json", origin: `http://127.0.0.1:${port}`,
+      }, JSON.stringify(endpoints));
+      const result = await test();
+      expect(result.status).toBe(200);
+      const passed = { authenticated: true, error: null };
+      expect(JSON.parse(result.body)).toEqual({ smtp: true, imap: true, smtpAuth: passed, imapAuth: passed });
+      expect(mocks.readRegistryWithSecrets).toHaveBeenCalledWith({ activeOnly: true });
+      expect(matchesActiveSmtp).toHaveBeenCalledWith(account);
+      expect(onSmtpCheck).toHaveBeenCalledWith("work", true);
+
+      // If a switch occurred during the probe, its result must not update the new mailbox.
+      expect((await test()).status).toBe(200);
+      expect(onSmtpCheck).toHaveBeenCalledTimes(1);
+    } finally {
+      close();
+    }
+  });
+});
 
 describe("active-account activation", () => {
   it("reports restartRequired when no in-process daemon can rebind services", async () => {

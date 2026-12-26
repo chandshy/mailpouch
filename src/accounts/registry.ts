@@ -122,8 +122,12 @@ export function mailboxKeychainCredentialsAreQuarantined(): boolean {
  * keychain is authoritative), so we also try the legacy keychain
  * entry name (no account-id suffix) to populate the "primary" slot.
  */
-export async function readRegistryWithSecrets(): Promise<AccountRegistry> {
-  const reg = readRegistry();
+export async function readRegistryWithSecrets(options: { activeOnly?: boolean } = {}): Promise<AccountRegistry> {
+  const cfg = loadConfig() ?? defaultConfig();
+  const reg = registryFromConfig(cfg);
+  // A connection check needs one mailbox. Do not open any other account's
+  // keychain entries while testing it.
+  if (options.activeOnly) reg.accounts = reg.accounts.filter(a => a.id === reg.activeAccountId);
   // Reset persisted a durable marker because at least one mailbox keychain
   // delete failed. Returning the unhydrated registry is intentional: even a
   // fresh process must fail closed rather than make that old credential live
@@ -161,13 +165,24 @@ export async function readRegistryWithSecrets(): Promise<AccountRegistry> {
     return reg;
   }
 
+  // Before account registries, encrypted file credentials lived exclusively
+  // on connection. Never carry that mirror into a registered account.
+  if (!cfg.accounts?.length && (cfg.connection.passwordEncrypted || cfg.connection.smtpTokenEncrypted)) {
+    const file = await loadCredentialsFromConfigFile();
+    const primary = reg.accounts[0];
+    if (file?.storage === "decrypt-failed") {
+      primary.password = "";
+      primary.smtpToken = undefined;
+      return reg;
+    }
+    if (file) {
+      primary.password = file.password;
+      primary.smtpToken = file.smtpToken || undefined;
+    }
+  }
+
   const { loadCredentials } = await import("../security/keychain.js");
   for (const acct of reg.accounts) {
-    // The per-account keychain entry is AUTHORITATIVE for that account. Load it
-    // unconditionally and prefer it over any value already on the spec so a
-    // stale legacy primary credential can never shadow a newer account-owned
-    // secret. A keychain miss falls back to the existing value / legacy key,
-    // so config-plaintext and single-account installs are unaffected.
     const perAccount = await loadAccountCredentials(acct.id);
     let legacy: Awaited<ReturnType<typeof loadCredentials>> | null | undefined;
     const getLegacy = async () => {

@@ -269,10 +269,11 @@ export function buildSetupHtml(p: SetupParams): string {
       ${clientInstallHtml("cc")}
     </div>
 
+    <p class="hint">Test Connections uses the active account’s saved login. Save changes to the server, port or credentials before testing login.</p>
     <div class="actions">
       <button class="btn btn-primary" data-action="saveSetup" id="save-btn">Save Configuration</button>
       <button class="btn btn-ghost"   data-action="testConnections" id="test-btn">Test Connections</button>
-      <span id="test-result" style="align-self:center;font-size:13px;color:var(--muted)"></span>
+      <span id="test-result" role="status" style="align-self:center;font-size:13px;color:var(--muted)"></span>
     </div>
   </form>
   `;
