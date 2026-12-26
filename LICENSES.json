@@ -1,6 +1,6 @@
 {
   "generatedAt": "2026-12-26",
-  "rootPackage": "mailpouch@4.0.6",
+  "rootPackage": "mailpouch@4.2.1",
   "deps": [
     {
       "name": "@hono/node-server",
@@ -29,7 +29,7 @@
     },
     {
       "name": "@zone-eu/mailsplit",
-      "version": "5.4.31",
+      "version": "5.4.32",
       "license": "(MIT OR EUPL-1.1+)"
     },
     {
@@ -284,7 +284,7 @@
     },
     {
       "name": "imapflow",
-      "version": "2.15.0",
+      "version": "2.15.1",
       "license": "MIT"
     },
     {
