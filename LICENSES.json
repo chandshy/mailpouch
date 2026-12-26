@@ -1,6 +1,6 @@
 {
   "generatedAt": "2026-12-26",
-  "rootPackage": "mailpouch@4.2.1",
+  "rootPackage": "mailpouch@4.2.2",
   "deps": [
     {
       "name": "@hono/node-server",
