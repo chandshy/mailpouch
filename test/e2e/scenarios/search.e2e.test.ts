@@ -104,6 +104,49 @@ describe("search.e2e", () => {
   });
 
   describe("fts_search", () => {
+    it.skipIf(bridgeConfigAvailable())("evicts only confirmed Inbox moves from the index (#386)", async () => {
+      await h.imap.createMailbox("Archive");
+      await h.imap.createMailbox("Sent");
+      const query = `archiveprobe${Date.now()}`;
+      const ids: string[] = [];
+      for (const i of [1, 2, 3]) {
+        const uid = await h.imap.appendSeed("INBOX", {
+          ...PROMO_CREDIT_KARMA,
+          subject: `${query} message ${i}`,
+          messageId: `${query}-${i}`,
+        });
+        ids.push(String(uid));
+      }
+
+      // GreenMail can miss EXISTS updates from the fixture connection.
+      // Select Sent first so the rebuild reselects INBOX with a fresh count.
+      h.json(await h.call("get_emails", { folder: "Sent", limit: 1 }));
+      h.json(await h.call("clear_cache"));
+      h.json(await h.call("fts_rebuild"));
+      const inboxHits = async () => {
+        const { hits } = h.json<{ hits: { id: string }[] }>(
+          await h.call("fts_search", { query, folder: "INBOX" }),
+        );
+        return hits.map(hit => hit.id).sort();
+      };
+      expect(await inboxHits()).toEqual([...ids].sort());
+
+      h.json(await h.call("archive_email", { emailId: ids[0], sourceFolder: "INBOX" }));
+      expect(await h.imap.uidExists("INBOX", Number(ids[0]))).toBe(false);
+      expect(await inboxHits()).toEqual(ids.slice(1).sort());
+
+      const missing = await h.provenMissingUid("INBOX");
+      const moved = h.json<{ success: number; failed: number }>(
+        await h.call("bulk_move_emails", {
+          emailIds: [ids[1], missing], sourceFolder: "INBOX", targetFolder: "Archive",
+        }),
+      );
+      expect(moved).toMatchObject({ success: 1, failed: 1 });
+      expect(await h.imap.searchSubject("Archive", query)).toHaveLength(2);
+      expect(await h.imap.uidExists("INBOX", Number(ids[2]))).toBe(true);
+      expect(await inboxHits()).toEqual([ids[2]]);
+    });
+
     it("returns a hits envelope even when the index is empty", async () => {
       const result = h.json<{ hits: unknown[] }>(
         // This assertion checks the response envelope, not ownership lookup.
