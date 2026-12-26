@@ -612,8 +612,7 @@ describe("SimpleIMAPService.saveDraft", () => {
     expect(appendMock).not.toHaveBeenCalled();
   });
 
-  // SMTP-012: subject / to / cc / bcc CRLF must be stripped before append.
-  it("SMTP-012: strips CRLF from subject and address fields", async () => {
+  it("SMTP-012: strips CRLF from the subject while preserving valid recipients", async () => {
     const svc = new SimpleIMAPService();
     const appendMock = vi.fn().mockResolvedValue({ uid: 99 });
     (svc as any).isConnected = true;
@@ -621,7 +620,9 @@ describe("SimpleIMAPService.saveDraft", () => {
     seedDraftsCache(svc);
     const result = await svc.saveDraft({
       subject: "Hello\r\nBcc: leak@evil.com",
-      to: "alice@example.com\r\nBcc: leak2@evil.com",
+      to: ['"Smith, Alice" <alice@example.com>', "bob@example.com"],
+      cc: "carol@example.com",
+      bcc: ["dan@example.com"],
       body: "hi",
     });
     expect(result.success).toBe(true);
@@ -629,7 +630,29 @@ describe("SimpleIMAPService.saveDraft", () => {
     const wire = Buffer.isBuffer(rawMime) ? rawMime.toString("utf8") : String(rawMime);
     // The injected "Bcc:" must not appear as its own header line.
     expect(wire).not.toMatch(/\r?\n\s*Bcc:\s*leak@evil\.com/);
-    expect(wire).not.toMatch(/\r?\nBcc:\s*leak2@evil\.com/);
+    expect(wire).toMatch(/^To: .*alice@example\.com.*bob@example\.com/m);
+    expect(wire).toMatch(/^Cc: carol@example\.com/m);
+    expect(wire).toMatch(/^Bcc: dan@example\.com/m);
+  });
+
+  it.each([
+    { to: "alice@example.com\r\nBcc: leak2@evil.com" },
+    { cc: ["carol@example.com", "dan@\nexample.com"] },
+    { bcc: "dan@\x00example.com" },
+    { to: "bob@bad domain.example" },
+    { to: "alice@example.com", cc: "bob@bad domain.example" },
+  ])("SMTP-012: rejects invalid draft recipients before append (%#)", async (addresses) => {
+    const svc = new SimpleIMAPService();
+    const append = vi.fn();
+    (svc as any).isConnected = true;
+    (svc as any).client = { append };
+    seedDraftsCache(svc);
+
+    const result = await svc.saveDraft({ ...addresses, body: "hi" });
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/invalid draft recipient/i);
+    expect(result.error).not.toContain("@");
+    expect(append).not.toHaveBeenCalled();
   });
 
   // VALID-005: per-file size cap mirrors the SMTP send path.

@@ -404,7 +404,7 @@
     },
     {
       "name": "nodemailer",
-      "version": "10.6.7",
+      "version": "11.1.0",
       "license": "MIT-0"
     },
     {

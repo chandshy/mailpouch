@@ -1696,13 +1696,12 @@ export class SimpleIMAPService {
 
     if (!this.client || !this.isConnected) throw this.mutationConnectionUnavailable();
 
+    const invalidRecipients = { success: false, error: 'Invalid draft recipient. Check the addresses in To, Cc and Bcc and try again.' };
     try {
-      // SMTP-012: strip CR/LF/NUL from header-bound fields (subject, to, cc,
-      // bcc) before handing them to nodemailer, mirroring stripHeaderInjection()
-      // in smtp-service.ts. The previous comment claimed parity but only the
-      // inReplyTo/references/attachment paths were sanitised — subject/to/cc/bcc
-      // flowed through raw, so "Hello\r\nBcc: leak@evil.com" could inject a
-      // header line into the appended MIME.
+      // SMTP-012: stripping a line break can silently change an address.
+      // Reject the entire draft instead of rewriting any recipient.
+      const recipients = [options.to, options.cc, options.bcc].flat();
+      if (recipients.some(value => value && /[\r\n\x00]/.test(value))) return invalidRecipients;
       const stripCrlf = (s: string) => s.replace(/[\r\n\x00]/g, "");
       // VALID-013: inReplyTo and references are sibling Message-ID header
       // fields and must share ONE sanitiser. The reference list historically
@@ -1714,16 +1713,10 @@ export class SimpleIMAPService {
       // Build the raw MIME message using nodemailer's buffer transport
       const transport = nodemailer.createTransport({ streamTransport: true, buffer: true, newline: 'crlf' });
 
-      const joinAddrs = (v: string | string[] | undefined) =>
-        !v ? undefined : stripCrlf(Array.isArray(v) ? v.join(', ') : v);
-      const toAddresses = joinAddrs(options.to);
-      const ccAddresses = joinAddrs(options.cc);
-      const bccAddresses = joinAddrs(options.bcc);
-
       const mailOptions: SendMailOptions = {
-        to: toAddresses,
-        cc: ccAddresses,
-        bcc: bccAddresses,
+        to: options.to,
+        cc: options.cc,
+        bcc: options.bcc,
         subject: stripCrlf(options.subject || '(No Subject)'),
         text: options.isHtml ? undefined : (options.body || ''),
         html: options.isHtml ? (options.body || '') : undefined,
@@ -1744,6 +1737,8 @@ export class SimpleIMAPService {
       }
 
       const info = await transport.sendMail(mailOptions);
+      // Nodemailer 11 can return MIME when only some recipients were refused.
+      if (info.rejected?.length) return invalidRecipients;
       const rawMime = info.message as Buffer;
 
       // Append to Drafts folder with the \Draft IMAP flag.
@@ -1764,6 +1759,7 @@ export class SimpleIMAPService {
       return { success: true, uid };
     } catch (error: unknown) {
       if (error instanceof MailboxMutationDeadlineError) throw error;
+      if (error instanceof Error && 'code' in error && error.code === 'EENVELOPE') return invalidRecipients;
       logger.error('Failed to save draft', 'IMAPService', error);
       return { success: false, error: error instanceof Error ? error.message : String(error) };
     }

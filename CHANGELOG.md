@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Saving a draft now reports invalid recipients before writing to Drafts, even when other addresses are valid. Drafts without recipients are still supported.
+
+### Changed
+
+- Updated ImapFlow to 2.15.1 and Nodemailer to 11.1.0.
+
 ## [4.2.1] — 2026-12-26
 
 ### Fixed
