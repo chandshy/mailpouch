@@ -1,3 +1,24 @@
+/**
+ * A synchronous, long-running Bridge suite can leave the connection used for
+ * "pending" idle until GitHub closes it. Allow one retry of the same status
+ * on a transport disconnect. HTTP errors are final and never treated as a pass.
+ */
+export async function postCommitStatus(url, init, send = fetch) {
+  let response;
+  try {
+    response = await send(url, init);
+  } catch (error) {
+    if (!(error instanceof TypeError)
+      || !["UND_ERR_INFO", "UND_ERR_SOCKET", "ECONNRESET"].includes(error.cause?.code)) throw error;
+    await new Promise(resolve => setTimeout(resolve, 250));
+    response = await send(url, init);
+  }
+  const body = await response.text();
+  if (!response.ok) {
+    throw new Error(`Could not write GitHub commit status (${response.status}): ${body.slice(0, 500)}`);
+  }
+}
+
 export const BRIDGE_E2E_STATUS_CONTEXT = "mailpouch/proton-bridge-e2e";
 
 /**

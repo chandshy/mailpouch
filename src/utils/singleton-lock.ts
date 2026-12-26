@@ -1,7 +1,7 @@
 /**
  * Scoped instance singleton guard (Cluster 2, 2026-05-31 report).
  *
- * Multiple `claude --continue` sessions each spawn a mailpouch MCP, and each
+ * Multiple AI client sessions each spawn a mailpouch MCP, and each
  * one runs its own IMAP IDLE/auth loop against the SAME mailbox. This guard
  * lets the first live instance for a configuration profile hold an exclusive
  * lock file; a later instance exits before opening duplicate connections.

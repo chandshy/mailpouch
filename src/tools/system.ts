@@ -3,6 +3,7 @@
  * clear_cache, get_logs, get_server_version.
  */
 
+import { referencesHiddenTool } from "./discovery.js";
 import { McpError, ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 import { readFileSync } from "fs";
 import { fileURLToPath as _fileURLToPath } from "url";
@@ -268,7 +269,10 @@ export const handlers: Record<string, ToolHandler> = {
     // clampOptionalInt drops NaN/Infinity (which `typeof === "number"` let
     // through and Math.trunc/min/max then propagated as NaN) — TOOL-005.
     const limit = clampOptionalInt(args.limit, 100, 1, 500);
-    const logs  = logger.getLogs(level, limit);
+    // The operator's log is shared. Do not tell this client about a tool
+    // hidden by its own policy, even in a nested diagnostic field.
+    const visible = ctx.getVisibleTools?.() ?? new Set<string>();
+    const logs = logger.getLogs(level, limit).filter(entry => !referencesHiddenTool(JSON.stringify(entry), visible));
     return ok({ logs });
   },
 

@@ -1,19 +1,22 @@
 /**
  * Shared types for the agent-grant system.
  *
- * A mailpouch deployment typically serves more than one MCP client
- * (Claude Desktop, Claude Code, other hosts). Every client identifies
- * itself via an OAuth client_id issued by DCR. An AgentGrant records the
- * user's decision about that specific client: is it approved, what can
- * it do, when does the approval expire.
- *
- * Grants are orthogonal to the global permission preset. The global
- * preset is still the upper bound — a grant's effective permissions are
- * intersected with the global config before tool dispatch — but within
- * that ceiling each agent has its own independently-revocable surface.
+ * Each AI client has a separate approval. New grants follow saved global
+ * settings. Fixed presets narrow that baseline. Only a deliberate per-tool
+ * exception can grant access beyond it.
  */
 
-import type { PermissionPreset, ToolName } from "../config/schema.js";
+import { PERMISSION_PRESETS, type PermissionPreset, type ToolName, type ToolTier } from "../config/schema.js";
+
+export const AGENT_PRESETS = ["global", ...PERMISSION_PRESETS] as const;
+export type AgentPreset = typeof AGENT_PRESETS[number];
+/**
+ * A legacy true opens a tool only within global permissions. Keep that
+ * distinction on disk so an upgrade cannot widen an existing approval.
+ * "allow" is an explicit exception, false is an unconditional block.
+ */
+export type ToolOverride = boolean | "allow";
+export type ToolOverrides = Partial<Record<ToolName, ToolOverride>>;
 
 export type AgentGrantStatus = "pending" | "active" | "revoked" | "expired";
 
@@ -36,7 +39,7 @@ export interface GrantConditions {
    * values are bounded to 10,000 to keep the durable quota ledger finite.
    */
   maxCallsPerHourByTool?: Partial<Record<ToolName, number>>;
-  /** Which account the grant is bound to. Undefined = default active account. */
+  /** Which account the grant is bound to. Undefined allows any configured account. */
   accountId?: string;
   /**
    * Opaque mailbox identity captured when an account-bound grant is approved.
@@ -51,15 +54,11 @@ export interface AgentGrant {
   clientId: string;
   clientName: string;
   status: AgentGrantStatus;
-  /** Effective preset for this agent. Capped by the global config preset. */
-  preset: PermissionPreset;
-  /**
-   * Per-tool overrides applied on top of the preset. A tool set to `false`
-   * is denied even if the preset permits it; `true` opens it even if the
-   * preset denies it — still bounded by the ALL_TOOLS registry and the
-   * global preset's overall allowance.
-   */
-  toolOverrides?: Partial<Record<ToolName, boolean>>;
+  /** "global" follows changes to the saved server defaults. */
+  preset: AgentPreset;
+  /** Omit to follow the global tool discovery tier. */
+  toolTier?: ToolTier;
+  toolOverrides?: ToolOverrides;
   conditions?: GrantConditions;
   /** ISO-8601 timestamp. When the grant record was first created (at DCR time). */
   createdAt: string;
@@ -107,6 +106,8 @@ export interface GrantCheckResult {
   reason?: string;
   /** Effective preset applied for this call (for audit logging). */
   effectivePreset?: PermissionPreset;
+  /** Only a successful, explicit exception may override this tool's enabled flag. */
+  globalExceptionFor?: ToolName;
 }
 
 /**

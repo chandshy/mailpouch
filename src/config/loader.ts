@@ -260,6 +260,7 @@ export function defaultConfig(): ServerConfig {
     // Safe default: read-only. Users must explicitly grant write/send/delete
     // access via the settings UI (npm run settings).
     permissions: buildPermissions("read_only"),
+    toolTier: "core",
     responseLimits: { ...DEFAULT_RESPONSE_LIMITS },
     requireDestructiveConfirm: true,
   };
@@ -268,7 +269,14 @@ export function defaultConfig(): ServerConfig {
 // ─── Load / Save ───────────────────────────────────────────────────────────────
 
 const CONFIG_CACHE_TTL_MS = 15_000;
-let _configCache: { config: ServerConfig | null; loadedAt: number; mtimeMs: number } | null = null;
+let _configCache: { config: ServerConfig | null; loadedAt: number; revision: string } | null = null;
+
+function configRevision(path: string): string | undefined {
+  try {
+    const stat = statSync(path);
+    return `${path}:${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`;
+  } catch { return undefined; }
+}
 
 /** Invalidate the in-process config cache (called after saveConfig). */
 export function invalidateConfigCache(): void {
@@ -282,20 +290,11 @@ export function configExists(): boolean {
 export function loadConfig(): ServerConfig | null {
   const path = getConfigPath();
 
-  // Serve from cache when it is fresh and the file hasn't been modified on disk.
-  if (_configCache !== null) {
-    const age = Date.now() - _configCache.loadedAt;
-    if (age < CONFIG_CACHE_TTL_MS) {
-      try {
-        const mtimeMs = statSync(path).mtimeMs;
-        if (mtimeMs === _configCache.mtimeMs) return _configCache.config;
-        // mtime changed — fall through to reload
-      } catch {
-        // statSync failed (file deleted, permission error, or test mock).
-        // Invalidate and reload rather than returning a potentially stale null.
-        _configCache = null;
-      }
-    }
+  // Include the profile path and file identity. Cross-process atomic saves
+  // can share an mtime, and a tier change must apply on the next request.
+  const revision = configRevision(path);
+  if (_configCache && revision === _configCache.revision && Date.now() - _configCache.loadedAt < CONFIG_CACHE_TTL_MS) {
+    return _configCache.config;
   }
 
   const tags: { found?: boolean } = {};
@@ -490,10 +489,9 @@ export function loadConfig(): ServerConfig | null {
   }
   }); // end tracer.spanSync('config.load')
 
-  // Populate cache with the mtime at the point we read the file.
-  let mtimeMs = 0;
-  try { mtimeMs = statSync(path).mtimeMs; } catch { /* file gone */ }
-  _configCache = { config, loadedAt: Date.now(), mtimeMs };
+  // Cache the revision observed before reading. A concurrent rename must
+  // invalidate this value rather than label older settings as current.
+  _configCache = revision ? { config, loadedAt: Date.now(), revision } : null;
   return config;
 }
 

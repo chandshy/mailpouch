@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { PermissionPreset } from "../../../src/config/schema.js";
+import { ALL_TOOLS, ALWAYS_AVAILABLE_TOOLS, type PermissionPreset, type ToolName } from "../../../src/config/schema.js";
+import { buildPermissions } from "../../../src/config/loader.js";
+import { advertisedToolDefs } from "../../../src/tools/registry.js";
 import { bridgeConfigAvailable, startE2E, type E2EHarness } from "../mcp-client.js";
 import { PROMO_CREDIT_KARMA } from "../fixtures/seed-data.js";
 import { BRIDGE_HOOK_TIMEOUT_MS } from "../support/time-budgets.mjs";
@@ -72,6 +74,16 @@ describe("permission preset matrix — ownership-scoped", () => {
         const sendAllowed = preset !== "read_only";
         const stateAllowed = preset === "supervised" || preset === "full";
         const destructiveAllowed = preset === "supervised" || preset === "full";
+
+        // The harness uses Complete and no optional integrations. The
+        // remaining difference between clients must be the saved policy.
+        const allowed = buildPermissions(preset).tools;
+        const expected = advertisedToolDefs({ simpleLogin: false, pass: false }).map(d => d.name)
+          .filter(name => ALWAYS_AVAILABLE_TOOLS.has(name) || allowed[name as ToolName]?.enabled);
+        const { tools } = await h.listTools();
+        expect(tools.map(t => t.name).sort()).toEqual(expected.sort());
+        const metadata = new Set(JSON.stringify(tools).match(/\b[a-z][a-z0-9_]*\b/g));
+        expect(ALL_TOOLS.filter(tool => !expected.includes(tool) && metadata.has(tool))).toEqual([]);
 
         expect(h.isPermissionBlocked(await h.callRaw("get_connection_status"))).toBe(false);
         if (!sendAllowed) {

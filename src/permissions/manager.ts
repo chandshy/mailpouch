@@ -8,8 +8,9 @@
  * If no config file exists the read-only preset is enforced (safe default).
  */
 
+import type { GrantCheckResult } from "../agents/types.js";
 import { loadConfig, defaultConfig } from "../config/loader.js";
-import { DEFAULT_RESPONSE_LIMITS, canonicalToolName, type RateLimitWindow, type ToolName, type ResponseLimits } from "../config/schema.js";
+import { DEFAULT_RESPONSE_LIMITS, canonicalToolName, effectiveToolTier, tierAllowsCall, type ToolTier, type ServerPermissions, type RateLimitWindow, type ToolName, type ResponseLimits } from "../config/schema.js";
 import { logger } from "../utils/logger.js";
 import { tracer } from "../utils/tracer.js";
 
@@ -44,17 +45,16 @@ export class PermissionManager {
    * Check whether a tool may be called right now.
    *
    * When no config file exists the read-only preset is enforced — agents may
-   * read, search, and view analytics, but cannot send, move, delete, tag, or
+   * read and search basic mail, but cannot send, move, delete, tag, or
    * modify any email state. Users must explicitly grant broader access via
    * the settings UI (`npm run settings`) and save a config file.
    */
-  check(tool: ToolName): PermissionResult {
+  check(tool: ToolName, snapshot?: ServerPermissions, agent?: GrantCheckResult, savedTier?: ToolTier, args?: Record<string, unknown>): PermissionResult {
     const resultTags: { tool: string; allowed?: boolean; reason?: string } = { tool };
     return tracer.spanSync('permission.check', resultTags, () => {
-    this.refreshConfigIfStale();
-
-    // Fall back to read-only defaults when no config file is present.
-    const config = this.cachedConfig ?? defaultConfig();
+    if (!snapshot) this.refreshConfigIfStale();
+    const config = snapshot ? undefined : this.cachedConfig ?? defaultConfig();
+    const policy = snapshot ?? config?.permissions;
 
     // PERM-003: canonicalize aliases so a single rate-bucket / enabled-flag
     // applies to every name that resolves to the same handler. Without this,
@@ -63,7 +63,7 @@ export class PermissionManager {
     // still name the canonical tool so the operator sees the right name in
     // the settings UI.
     const canonical = canonicalToolName(tool) as ToolName;
-    const perm = config.permissions?.tools?.[canonical] ?? config.permissions?.tools?.[tool];
+    const perm = policy?.tools?.[canonical] ?? policy?.tools?.[tool];
     if (!perm) {
       // PERM-005: default-DENY when the tool name resolves to no permission
       // entry. In production the loader materializes every ALL_TOOLS key, so
@@ -77,7 +77,15 @@ export class PermissionManager {
       return { allowed: false, reason };
     }
 
-    if (!perm.enabled) {
+    // Registered agents already passed GrantManager, including their own tier.
+    // Trusted local calls must obey the same default tier for direct calls.
+    if (!agent?.allowed && !tierAllowsCall(effectiveToolTier(savedTier ?? config?.toolTier), canonical, args)) {
+      return { allowed: false, reason: "This tool is outside the configured tool tier." };
+    }
+    // An agent exception changes only this tool's switch. Registration and
+    // shared rate limits still apply, including across aliases and agents.
+    const explicitAllow = agent?.allowed && agent.globalExceptionFor === canonical;
+    if (!perm.enabled && !explicitAllow) {
       const reason = `'${canonical}' is disabled in server settings. Enable it in the settings UI to allow agentic access.`;
       resultTags.allowed = false;
       resultTags.reason = reason;

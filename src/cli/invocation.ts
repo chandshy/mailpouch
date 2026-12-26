@@ -2,7 +2,7 @@
  * Pure CLI dispatch resolution for `mailpouch`.
  *
  * The bare `mailpouch` (no positional subcommand) is the MCP stdio server that
- * Claude Desktop spawns — it must keep booting the full server. But a human
+ * an AI client spawns — it must keep booting the full server. But a human
  * inspecting the install types `mailpouch status` / `mailpouch --help` and used
  * to get a *second* full server booted in the foreground (it hung until SIGTERM
  * and spawned a transient instance beside the real daemon), because anything
@@ -63,8 +63,8 @@ For one-off commands, the PATH-proof form (no global install needed) is:
   npx -y mailpouch <command>
 
 Commands:
-  (no command)        Run the MCP server on stdio. This is what an MCP client
-                      (e.g. Claude Desktop) spawns; not meant to run by hand.
+  (no command)        Run the MCP server on stdio. Your AI client starts this
+                      process when it connects.
   setup               Configure Bridge credentials non-interactively
                         --username <addr> (--password-stdin | --password-file <p> | --password <pw>)
                         [--imap-host/--imap-port/--smtp-host/--smtp-port] [--bridge-cert <p> | --insecure]

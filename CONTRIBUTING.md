@@ -169,7 +169,7 @@ npm run test:coverage # Generate coverage and enforce the regression ratchet
 
 1. Start Proton Bridge
 2. Build and run the MCP server
-3. Test with Claude Desktop or MCP Inspector
+3. Test with an MCP client or MCP Inspector
 4. Verify all affected tools work correctly
 
 ### Test Coverage
@@ -257,7 +257,7 @@ the tests that improved coverage. CI runs this ratchet once on Ubuntu with Node
 - [ ] Code builds successfully (`npm run build`)
 - [ ] Linter passes (`npm run lint`)
 - [ ] Tests pass (`npm test`)
-- [ ] Tested manually with Claude Desktop
+- [ ] Tested manually with an MCP client
 - [ ] Documentation updated
 - [ ] Commit messages follow conventional format
 - [ ] No sensitive data in commits

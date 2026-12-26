@@ -212,7 +212,7 @@ export interface ConnectionSettings {
   /**
    * Remote (HTTP) transport mode. When true, mailpouch listens on an
    * HTTP port for MCP requests instead of stdio, gated by a bearer token.
-   * Default false — stdio transport, which is what Claude Desktop spawns.
+   * Default false. A local AI client starts the server over stdio.
    */
   remoteMode?: boolean;
   /** Bind host for the HTTP transport. Default 127.0.0.1. */
@@ -294,13 +294,11 @@ export const BRIDGE_MIN_VERSION = "3.22.0";
 /**
  * Configurable size guards for MCP tool responses.
  *
- * Claude's MCP client enforces a hard 1 MB limit on tool results and silently
- * drops oversized payloads.  These limits let the server truncate or reject
- * responses *before* they hit that wall, and give operators a knob to tune
- * the trade-off between completeness and reliability.
+ * MCP clients may drop oversized results. Limit the response before
+ * sending it to fit the target client's payload budget.
  */
 export interface ResponseLimits {
-  /** Hard ceiling in bytes for any single tool response (default 900 KB — 100 KB margin below Claude's 1 MB). */
+  /** Hard ceiling in bytes for any single tool response (default 900 KB). */
   maxResponseBytes: number;
   /** Max email body length (chars) returned by get_email_by_id before truncation (default 500 000). */
   maxEmailBodyChars: number;
@@ -406,12 +404,9 @@ export interface ServerConfig {
   /** Port the settings UI server listens on (default 8766). */
   settingsPort?: number;
   /**
-   * Progressive tool-disclosure tier. Controls how many tools appear in the
-   * ListTools response — reduces context bloat when only a subset is needed.
-   *   "core"     — reading / sending / analytics / system (27 categorized + 3 meta = 30 visible)
-   *   "extended" — core + drafts / folders / actions
-   *   "complete" — all tools (default, preserves current behavior)
-   * Override per-launch with MAILPOUCH_TIER.
+   * Default inventory for discovery and invocation. New profiles start with
+   * Core. Older profiles with no tier retain their previous inventory.
+   * An operator may select another tier or individual tools for one agent.
    */
   toolTier?: ToolTier;
   /**
@@ -536,37 +531,57 @@ export const DESTRUCTIVE_DESTINATIONS: ReadonlySet<string> = new Set<string>([
 // burn tens of thousands of tokens before the user types anything.
 //
 // Tiering lets operators expose only the tools they actually use. Activate via
-// the MAILPOUCH_TIER env var (core|extended|complete; default complete) or
+// the MAILPOUCH_TIER env var (core|extended|complete) or
 // the `toolTier` field in the config file.
 
-export type ToolTier = "core" | "extended" | "complete";
+export const TOOL_TIERS = ["core", "extended", "complete"] as const;
+export type ToolTier = typeof TOOL_TIERS[number];
+
+export function isToolTier(value: unknown): value is ToolTier {
+  return typeof value === "string" && TOOL_TIERS.includes(value as ToolTier);
+}
+
+/** A process override takes precedence over individual and global settings. */
+export function effectiveToolTier(saved?: ToolTier, agent?: ToolTier, override = process.env.MAILPOUCH_TIER): ToolTier {
+  return isToolTier(override) ? override : agent ?? saved ?? "complete";
+}
 
 /**
- * Where each category surfaces first.
- *
- * Actual canonical tool counts per tier (cumulative, including the 3
- * always-available meta-tools: setup_status + request_permission_escalation +
- * check_escalation_status):
- *   core     — 27 categorized + 3 meta = 30 visible
- *   extended — 77 categorized + 3 meta = 80 visible
- *   complete — 83 categorized + 3 meta = 86 visible
- *
- * Optional SimpleLogin and Pass groups are omitted from ListTools until their
- * credentials are configured, so real-world listings are usually smaller.
+ * Keep this an explicit list so a new bulk action or an advanced reading
+ * helper can never silently appear in Core. Categories may span tiers.
  */
-export const TOOL_CATEGORY_TIER: Record<string, ToolTier> = {
-  reading:        "core",     // reading is the 80 % use case
-  sending:        "core",     // sending needs to be available in core too — common ask
-  analytics:      "core",     // analytics is read-only and small
-  system:         "core",     // connection status, cache, logs
-  drafts:         "extended",
-  folders:        "extended",
-  actions:        "extended",
-  aliases:        "extended", // SimpleLogin; optional (requires API key), moderate risk
-  pass:           "extended", // Proton Pass; optional (requires PAT + pass-cli), moderate risk
-  deletion:       "complete", // destructive + rarely needed by casual agents
-  bridge_control: "complete", // server lifecycle
-};
+const CORE_TOOLS: ReadonlySet<ToolName> = new Set<ToolName>([
+  "get_emails", "get_email_by_id", "get_thread", "get_unread_count", "search_emails",
+  "download_attachment", "list_labels", "get_emails_by_label", "get_folders",
+  "send_email", "reply_to_email", "forward_email", "send_test_email", "save_draft",
+  "mark_email_read", "star_email", "sync_emails", "get_connection_status", "get_server_version",
+]);
+
+const COMPLETE_ONLY: ReadonlySet<ToolName> = new Set([
+  ...TOOL_CATEGORIES.deletion.tools, ...TOOL_CATEGORIES.bridge_control.tools,
+  "move_to_trash", "delete_folder", "alias_delete", "alias_delete_contact", "alias_delete_mailbox",
+]);
+
+export function tierIncludes(tier: ToolTier, tool: ToolName): boolean {
+  if (tier === "core") return CORE_TOOLS.has(tool);
+  return tier === "complete" || !COMPLETE_ONLY.has(tool);
+}
+
+/** Only an operator can grant an individual Extended tool to a Core agent.
+ * Deletion and server control always require Complete, including a move to
+ * the Trash mailbox using one of the general-purpose move tools. */
+export function tierAllowsCall(
+  tier: ToolTier,
+  tool: ToolName,
+  args?: Record<string, unknown>,
+  individualAllow = false,
+): boolean {
+  if (tier === "complete") return true;
+  if (MOVE_TOOLS_WITH_DESTRUCTIVE_TARGET.has(tool) && typeof args?.targetFolder === "string"
+    && args.targetFolder.trim().toLowerCase() === "trash") return false;
+  if (tierIncludes(tier, tool)) return true;
+  return individualAllow && !isToolTier(process.env.MAILPOUCH_TIER) && tierIncludes("extended", tool);
+}
 
 /**
  * Always-available meta-tools — they bypass the permission gate, sit outside
@@ -584,17 +599,7 @@ export const ALWAYS_AVAILABLE_TOOLS: ReadonlySet<string> = new Set<string>([
 
 /** Resolve the set of tools that should be exposed by ListTools for a given tier. */
 export function toolsForTier(tier: ToolTier): Set<string> {
-  const tiersIncluded: ToolTier[] =
-    tier === "core"     ? ["core"] :
-    tier === "extended" ? ["core", "extended"] :
-                          ["core", "extended", "complete"];
-  const result = new Set<string>();
-  for (const [cat, catTier] of Object.entries(TOOL_CATEGORY_TIER)) {
-    if (tiersIncluded.includes(catTier)) {
-      const def = TOOL_CATEGORIES[cat];
-      if (def) for (const tool of def.tools) result.add(tool);
-    }
-  }
+  const result = new Set<string>(ALL_TOOLS.filter(tool => tierIncludes(tier, tool)));
   // Always-available tools are added regardless of tier.
   for (const tool of ALWAYS_AVAILABLE_TOOLS) result.add(tool);
   return result;
@@ -602,6 +607,5 @@ export function toolsForTier(tier: ToolTier): Set<string> {
 
 /** Parse a value into a ToolTier, defaulting to "complete" on anything else. */
 export function parseToolTier(value: unknown): ToolTier {
-  if (value === "core" || value === "extended" || value === "complete") return value;
-  return "complete";
+  return isToolTier(value) ? value : "complete";
 }

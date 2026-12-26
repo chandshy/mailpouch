@@ -61,13 +61,13 @@ import {
   type BridgeWatchdogRoute,
 } from "./services/bridge-watchdog-route.js";
 import { ftsRecordFromEmail, type FtsRecord } from "./services/fts-service.js";
-import { AgentGrantStore } from "./agents/grant-store.js";
 import { GrantManager } from "./agents/grant-manager.js";
-import type { AgentGrant } from "./agents/types.js";
-import { ServiceAccountStore } from "./agents/service-account-store.js";
-import { AgentAuditLog, hashArgs } from "./agents/audit.js";
+import type { AgentGrant, GrantCheckResult } from "./agents/types.js";
+import { hashArgs } from "./agents/audit.js";
 import { currentCaller, localAgentId, type CallerContext } from "./agents/caller-context.js";
-import { registerAgentServices } from "./agents/registry.js";
+import { ToolListChanges } from "./agents/tool-list-changes.js";
+import { referencesHiddenTool, visibleToolDefinitions } from "./tools/discovery.js";
+import { openAgentServices } from "./agents/registry.js";
 import { notifications as agentNotifications } from "./agents/notifications.js";
 import { shouldAutoOpenApproval } from "./agents/auto-open-approval.js";
 import { AccountManager, registerAccountManager, type AccountServices, type AccountsRebuiltEvent } from "./accounts/manager.js";
@@ -89,7 +89,8 @@ import {
   MOVE_TOOLS_WITH_DESTRUCTIVE_TARGET,
   canonicalToolName,
   toolsForTier,
-  parseToolTier,
+  ALWAYS_AVAILABLE_TOOLS,
+  effectiveToolTier,
 } from "./config/schema.js";
 
 /**
@@ -293,6 +294,9 @@ async function refreshAuxiliaryServicesFromConfig(
       passService = null;
     }
     throw error;
+  } finally {
+    // The file change can arrive before a slow credential read finishes.
+    if (generation === auxiliaryServiceRefreshGeneration) toolListChanges.refresh();
   }
 }
 
@@ -306,6 +310,7 @@ function disableAuxiliaryServicesForReset(): void {
   ++auxiliaryServiceRefreshGeneration;
   simpleloginService = new SimpleLoginService("");
   passService = null;
+  toolListChanges.refresh();
   logger.info("SimpleLogin and Proton Pass clients disabled after configuration reset", "MCPServer");
 }
 
@@ -326,37 +331,13 @@ function recordFromEmail(m: EmailMessage): FtsRecord {
 }
 
 // ─── Agent-grant system ───────────────────────────────────────────────────────
-// Per-agent permission gating for multi-client deployments. Always-on so the
-// gate is consistent whether the transport is stdio or HTTP — but stdio
-// callers fall through to the global preset (no caller context), which
-// preserves the single-user Claude Desktop default.
-const AGENT_GRANTS_PATH = profileRuntimeFile("MAILPOUCH_AGENTS", ".mailpouch-agents.json");
-const AGENT_AUDIT_PATH = profileRuntimeFile("MAILPOUCH_AGENT_AUDIT", ".mailpouch-agent-audit.jsonl");
-const SERVICE_ACCOUNTS_PATH = profileRuntimeFile("MAILPOUCH_SERVICE_ACCOUNTS", ".mailpouch-service-accounts.json");
+// Each settings process opens the same profile-scoped authorization stores.
+const { agentGrants, agentAudit, serviceAccounts, policyPaths } = openAgentServices();
+const toolListChanges = new ToolListChanges(policyPaths);
 const OAUTH_TOKENS_PATH = profileRuntimeFile("MAILPOUCH_OAUTH_TOKENS", ".mailpouch-oauth-tokens.json");
-// AgentGrantStore derives its SQLite hourly-quota sidecar from this exact
-// profile-scoped grants path, so custom profiles and MAILPOUCH_AGENTS overrides
-// never accidentally share a rate budget.
-const agentGrants = new AgentGrantStore(AGENT_GRANTS_PATH);
-const agentAudit = new AgentAuditLog({ path: AGENT_AUDIT_PATH });
-const serviceAccounts = new ServiceAccountStore(SERVICE_ACCOUNTS_PATH);
-// Service grants are credential-backed: GrantManager fresh-checks this store
-// on every authorization decision so a grant orphaned by an interrupted
-// cross-file revoke cannot outlive its service-account credential.
 const grantManager = new GrantManager(agentGrants, serviceAccounts);
-// Each persisted service account is born with an active grant (pre-approved at
-// issuance) so its client_credentials login flows through GrantManager like any
-// approved agent. Converge on startup so an account edited/re-issued while the
-// server was down takes effect.
-for (const acct of serviceAccounts.list()) {
-  agentGrants.ensureActiveServiceGrant({
-    clientId: acct.clientId,
-    clientName: acct.clientName,
-    preset: acct.preset,
-    conditions: acct.conditions,
-  });
-}
-registerAgentServices(agentGrants, agentAudit, serviceAccounts);
+// Seed service grants once. Subsequent authorizations use the saved policy.
+for (const acct of serviceAccounts.list()) agentGrants.ensureActiveServiceGrant(acct);
 
 // ─── Notification channels (B2) ──────────────────────────────────────────────
 // Subscribe an OS desktop notifier and an outbound webhook dispatcher to the
@@ -413,13 +394,13 @@ agentNotifications.subscribe((ev) => {
         try {
           const choice = await desktopPrompt.prompt({
             title: "mailpouch — approve agent?",
-            message: `Agent "${grant.clientName}" (${where}) is requesting access to your mailbox.\n\nApprove this connection?`,
+            message: `Agent "${grant.clientName}" (${where}) is requesting access to your mailbox.\n\nApprove with global defaults? You can customize this agent in Settings → Agents.`,
           });
           // The dialog can sit open for minutes; if the grant was decided in the
           // Settings UI meanwhile (denied, or approved with restrictions), a late
           // click must not overwrite that decision.
           if (choice === "approve") {
-            const preset = loadConfig()?.permissions?.preset ?? "read_only";
+            const preset = "global";
             if (agentGrants.approve({ clientId: grant.clientId, preset, onlyIfPending: true })) {
               logger.info(`Agent "${grant.clientName}" approved at the on-screen prompt (preset ${preset})`, "MCPServer");
             }
@@ -634,7 +615,7 @@ accountManager.on("account-services-replaced", (ev: { accountId: string; service
  * reactivate it from the persisted credential.
  */
 function revokeGrantsBoundToAccount(accountId: string, reason: string): void {
-  for (const grant of agentGrants.list()) {
+  for (const grant of agentGrants.list({ fresh: true })) {
     if (grant.conditions?.accountId !== accountId) continue;
     const serviceCredentialRemoved = serviceAccounts.revoke(grant.clientId);
     const revoked = agentGrants.revoke(grant.clientId);
@@ -816,7 +797,7 @@ function diagnosticErrorMessage(error: unknown): string {
  */
 function truncateEmailBody(body: string, maxLength: number = 2000): string {
   if (!body || body.length <= maxLength) return body;
-  return body.substring(0, maxLength) + "\n\n[...body truncated at " + maxLength + " chars — use get_email_by_id for full content]";
+  return body.substring(0, maxLength) + "\n\n[...body truncated at " + maxLength + " chars]";
 }
 
 // ─── MCP Server ───────────────────────────────────────────────────────────────
@@ -837,18 +818,16 @@ const SERVER_INSTRUCTIONS =
   "3. If it reports `bridge-unreachable`: ask the user to start the Proton Bridge app (signed in). " +
   "Bridge listens on 127.0.0.1 — IMAP :1143, SMTP :1025.\n" +
   "4. If it reports `pending-approval`: this is EXPECTED on first connect, not an error. Every agent is " +
-  "gated behind a human Approve/Deny. Ask the user to open the settings UI (default http://localhost:8766/#/agents) " +
-  "and click Approve, then retry. You cannot approve yourself.\n" +
-  "5. When it reports `ready`, call `get_connection_status` to confirm live auth, then use the mail tools.\n\n" +
-  "Use `request_permission_escalation` to ask the user for a higher permission preset. " +
-  "Full tool reference: README_FIRST_AI.md (https://github.com/chandshy/mailpouch/blob/main/README_FIRST_AI.md), " +
-  "also bundled in the installed package.";
+  "gated behind a human Approve/Deny. Ask the user to open the settings UI (default http://localhost:8766/#agents) " +
+  "and review your permissions, then refresh tools/list. You cannot approve yourself.\n" +
+  "5. When it reports `ready`, call tools/list again and use the tools available to this agent.\n\n" +
+  "Use `request_permission_escalation` to ask the user to review additional access.";
 
 const server = new Server(
   { name: "mailpouch", version: _pkgVersion },
   {
     capabilities: {
-      tools: { listChanged: false },
+      tools: { listChanged: true },
       resources: { listChanged: false, subscribe: false },
       prompts: { listChanged: false },
     },
@@ -859,19 +838,6 @@ const server = new Server(
 // ═════════════════════════════════════════════════════════════════════════════
 // TOOLS
 // ═════════════════════════════════════════════════════════════════════════════
-
-/**
- * Resolve the active tool tier at the moment of the ListTools call. Order:
- *   1. MAILPOUCH_TIER env var (per-launch override)
- *   2. config.toolTier (persisted)
- *   3. "complete" (default — preserves pre-tiering behavior)
- */
-function activeToolTier(): ReturnType<typeof parseToolTier> {
-  const envTier = process.env.MAILPOUCH_TIER;
-  if (envTier) return parseToolTier(envTier);
-  const cfg = loadConfig();
-  return parseToolTier(cfg?.toolTier);
-}
 
 // Tools annotated read-only never fire a per-action security toast — reads
 // (get_emails, search, status, …) would be pure noise. Built once from the
@@ -907,27 +873,59 @@ function notifyActionPerformed(
   }
 }
 
+/** Resolve a fresh discovery policy for this identity only. Listing never spends quota. */
+function discoverTools(caller: CallerContext | undefined) {
+  const saved = loadConfig() ?? defaultConfig();
+  let allowed: Set<string>;
+  if (caller) {
+    const snapshot = grantManager.getAuthorizationSnapshot(caller.clientId);
+    const targetAccountId = snapshot.kind === "present" ? snapshot.grant.conditions?.accountId : undefined;
+    let targetAccountIdentity: string | undefined;
+    if (targetAccountId) {
+      try { targetAccountIdentity = accountManager.identityForAccount(targetAccountId); }
+      catch { /* The grant gate rejects a missing mailbox identity. */ }
+    }
+    const globalPermissions = saved.permissions;
+    allowed = grantManager.availableTools({
+      clientId: caller.clientId, callerIp: caller.ip, targetAccountId, targetAccountIdentity,
+      globalPreset: globalPermissions.preset, globalPermissions, globalTier: saved.toolTier,
+    }, snapshot);
+  } else {
+    // Explicitly trusted local clients still follow the saved global switches.
+    const tier = toolsForTier(effectiveToolTier(saved.toolTier));
+    allowed = new Set(Object.entries(saved.permissions.tools)
+      .filter(([name, perm]) => perm?.enabled && tier.has(name)).map(([name]) => name));
+  }
+  const visible = new Set([...allowed, ...ALWAYS_AVAILABLE_TOOLS]);
+  const configured = new Set(advertisedToolDefs({
+    simpleLogin: simpleloginService.isConfigured(), pass: passService !== null,
+  }).map(def => def.name));
+  for (const tool of visible) if (!configured.has(tool)) visible.delete(tool);
+  return visible;
+}
+
+// Preserve a useful reason for limits, expiry and account restrictions, but
+// never name a disabled tool in an error from a prompt, resource or direct call.
+function clientDenial(caller: CallerContext | undefined, reason?: string): string {
+  if (!reason || referencesHiddenTool(reason, discoverTools(caller))) {
+    return "Blocked: this action is unavailable for this client.";
+  }
+  return "Blocked: " + reason;
+}
+
 function registerHandlers(server: Server): void {
-server.setRequestHandler(ListToolsRequestSchema, async () => {
-  const tier = activeToolTier();
-  const visible = toolsForTier(tier);
-  logger.debug(`Listing tools (tier=${tier}, visible=${visible.size})`, "MCPServer");
-  // The registry emits every tool definition in the historical order
-  // (sending → reading-early → folders → actions → deletion → analytics →
-  // system → bridge → aliases → pass → drafts → reading-late → escalation).
-  // The dynamic description for request_permission_escalation has to be
-  // re-stamped with the live settings port, which depends on the current
-  // config snapshot — everything else is static.
-  const defs = advertisedToolDefs({
-    simpleLogin: simpleloginService.isConfigured(),
-    pass: passService !== null,
-  }).map(def =>
-    def.name === "request_permission_escalation"
-      ? { ...def, description: describeRequestEscalation(config.settingsPort ?? 8766) }
-      : def,
-  );
-  return { tools: defs.filter(t => visible.has(t.name)) };
-});
+  const visibleForRequest = () => discoverTools(currentCaller() ?? localCaller());
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    const caller = currentCaller() ?? localCaller();
+    const visible = discoverTools(caller);
+    toolListChanges.track(server, [...visible].join(","), () => [...discoverTools(caller)].join(","));
+    const definitions = allToolDefs().map(def =>
+      def.name === "request_permission_escalation"
+        ? { ...def, description: describeRequestEscalation(config.settingsPort ?? 8766) }
+        : def,
+    );
+    return { tools: visibleToolDefinitions(definitions, visible) };
+  });
 
 // ─── Tool Handlers ────────────────────────────────────────────────────────────
 // The CallTool request handler resolves the account routing, runs the
@@ -959,11 +957,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
   // wrong and the single next action. Read-only; never grants or mutates.
   if (name === "setup_status") {
     const diagCaller = currentCaller() ?? localCaller();
-    // This is display-only diagnostic context, not an authorization decision;
-    // retain the lightweight live-map lookup so a partially-written external
-    // grants file does not hide useful setup guidance.
-    const diagGrant = diagCaller ? agentGrants.get(diagCaller.clientId) : undefined;
+    const diagSnapshot = diagCaller && grantManager.getAuthorizationSnapshot(diagCaller.clientId);
+    const diagGrant = diagSnapshot?.kind === "present" ? diagSnapshot.grant : undefined;
     const result = await gatherSetupStatus({
+      showConnectionTool: discoverTools(diagCaller).has("get_connection_status"),
       grant: diagGrant ? { status: diagGrant.status, clientName: diagGrant.clientName } : undefined,
     });
     return {
@@ -1077,12 +1074,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
   const configSnapshot = loadConfig() ?? defaultConfig();
   const globalPreset = configSnapshot.permissions.preset;
   let authorizedGrant: AgentGrant | undefined;
+  let grantResult: GrantCheckResult | undefined;
   if (caller) {
     // One durable snapshot feeds the initial grant gate. Do not consult
     // AgentGrantStore's in-memory UI map here: another process can revoke or
     // narrow this caller while the daemon is alive.
     const grantSnapshot = grantManager.getAuthorizationSnapshot(caller.clientId);
-    const grantResult = grantManager.check({
+    grantResult = grantManager.check({
       clientId: caller.clientId,
       tool: name,
       args: args as Record<string, unknown>,
@@ -1090,6 +1088,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       targetAccountId: requestedAccountId,
       targetAccountIdentity: routedAccountIdentity,
       globalPreset,
+      globalPermissions: configSnapshot.permissions,
+      globalTier: configSnapshot.toolTier,
     }, { reserveHourlyToolSlot: false, snapshot: grantSnapshot });
     if (!grantResult.allowed) {
       logger.warn(`Agent grant denied '${name}' for ${caller.clientId}`, "AgentGate", { reason: grantResult.reason });
@@ -1106,18 +1106,15 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       });
       auditFailureRecorded = true;
       return {
-        content: [{ type: "text" as const, text: `Blocked by agent grant: ${grantResult.reason}` }],
+        content: [{ type: "text" as const, text: clientDenial(caller, grantResult.reason) }],
         isError: true,
       };
     }
   }
 
   // ── Permission gate ───────────────────────────────────────────────────────
-  // Checked against ~/.mailpouch.json (refreshed every 15 s).
-  // If no config file exists the read-only preset is enforced — agents can
-  // read and search but cannot send, move, delete, or modify email state.
-  // Run `npm run settings` to open the settings UI and grant broader access.
-  const permResult = permissions.check(name as ToolName);
+  // Use the same tool switches for the grant decision and shared rate limits.
+  const permResult = permissions.check(name as ToolName, configSnapshot.permissions, grantResult, configSnapshot.toolTier, args);
   if (!permResult.allowed) {
     logger.warn(`Tool blocked by permission policy: ${name}`, "MCPServer", { reason: permResult.reason });
     if (caller) {
@@ -1135,7 +1132,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       auditFailureRecorded = true;
     }
     return {
-      content: [{ type: "text" as const, text: `Blocked: ${permResult.reason}` }],
+      content: [{ type: "text" as const, text: clientDenial(caller, permResult.reason) }],
       isError: true,
     };
   }
@@ -1207,15 +1204,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     // A destructive confirmation can await user input. Re-read authorization
     // state afterwards so an external revoke/change wins before dispatch.
     const grantSnapshot = grantManager.getAuthorizationSnapshot(caller.clientId);
-    // The global preset is part of that authorization ceiling too, and it lives
-    // in a DIFFERENT file (~/.mailpouch.json) from the grant store re-read
-    // above (~/.mailpouch-agents.json). Re-reading only the grant left the
-    // ceiling pinned to whatever it was at line ~1054, before the elicitation
-    // await — so lowering the preset while a destructive-confirm dialog was
-    // open did not take effect, and the call proceeded under the revoked,
-    // more permissive ceiling. loadConfig's cache is mtime-validated and
-    // saveConfig invalidates it, so this genuinely re-reads from disk.
-    const finalPreset = (loadConfig() ?? defaultConfig()).permissions.preset;
+    // Settings may have changed while awaiting confirmation. Re-read the
+    // actual tool map too, including changes within the same custom preset.
+    const finalConfig = loadConfig() ?? defaultConfig();
     const finalGrant = grantSnapshot.kind === "present" ? grantSnapshot.grant : undefined;
     const reservationResult = grantManager.check({
       clientId: caller.clientId,
@@ -1224,7 +1215,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       callerIp: caller.ip,
       targetAccountId: requestedAccountId,
       targetAccountIdentity: routedAccountIdentity,
-      globalPreset: finalPreset,
+      globalPreset: finalConfig.permissions.preset,
+      globalPermissions: finalConfig.permissions,
+      globalTier: finalConfig.toolTier,
     }, { snapshot: grantSnapshot });
     if (!reservationResult.allowed) {
       logger.warn(`Agent grant denied '${name}' for ${caller.clientId}`, "AgentGate", { reason: reservationResult.reason });
@@ -1241,7 +1234,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       });
       auditFailureRecorded = true;
       return {
-        content: [{ type: "text" as const, text: `Blocked by agent grant: ${reservationResult.reason}` }],
+        content: [{ type: "text" as const, text: clientDenial(caller, reservationResult.reason) }],
         isError: true,
       };
     }
@@ -1337,6 +1330,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       // and static-bearer callers fall through to `undefined` (= no
       // restriction), preserving existing behavior. OAuth callers with a
       // folder-restricted grant return their allowlist for content-scoping.
+      getVisibleTools: () => discoverTools(caller),
       getCallerAllowedFolders: () => {
         if (!authorizedGrant) return undefined;
         return grantManager.resolveAllowedFolders(authorizedGrant);
@@ -1511,8 +1505,9 @@ function requireReadSurfaceAccess(
     // Trusted local mode has no per-agent grant, but the global preset still
     // applies — the tool dispatcher enforces it for every caller, and a
     // resource/prompt must not read what the equivalent tool may not.
-    const trustedPermission = permissions.check(tool);
-    if (!trustedPermission.allowed) throw new McpError(ErrorCode.InvalidRequest, `Blocked: ${trustedPermission.reason}`);
+    const config = loadConfig() ?? defaultConfig();
+    const trustedPermission = permissions.check(tool, config.permissions, undefined, config.toolTier, args);
+    if (!trustedPermission.allowed) throw new McpError(ErrorCode.InvalidRequest, clientDenial(caller, trustedPermission.reason));
     return { accountId: activeAccountId, accountIdentity, services };
   }
 
@@ -1527,6 +1522,8 @@ function requireReadSurfaceAccess(
     targetAccountId: activeAccountId,
     targetAccountIdentity: accountIdentity,
     globalPreset: configSnapshot.permissions.preset,
+    globalPermissions: configSnapshot.permissions,
+    globalTier: configSnapshot.toolTier,
   }, { reserveHourlyToolSlot: false, snapshot: grantSnapshot });
   if (!grantResult.allowed) {
     agentAudit.write({
@@ -1540,10 +1537,10 @@ function requireReadSurfaceAccess(
       blockedReason: grantResult.reason,
       ip: caller.ip,
     });
-    throw new McpError(ErrorCode.InvalidRequest, `Blocked by agent grant: ${grantResult.reason}`);
+    throw new McpError(ErrorCode.InvalidRequest, clientDenial(caller, grantResult.reason));
   }
 
-  const permissionResult = permissions.check(tool);
+  const permissionResult = permissions.check(tool, configSnapshot.permissions, grantResult);
   if (!permissionResult.allowed) {
     agentAudit.write({
       ts: new Date().toISOString(),
@@ -1556,7 +1553,7 @@ function requireReadSurfaceAccess(
       blockedReason: `preset: ${permissionResult.reason}`,
       ip: caller.ip,
     });
-    throw new McpError(ErrorCode.InvalidRequest, `Blocked: ${permissionResult.reason}`);
+    throw new McpError(ErrorCode.InvalidRequest, clientDenial(caller, permissionResult.reason));
   }
 
   // Resources and prompts are routed through this helper rather than the
@@ -1573,6 +1570,8 @@ function requireReadSurfaceAccess(
     targetAccountId: activeAccountId,
     targetAccountIdentity: accountIdentity,
     globalPreset: configSnapshot.permissions.preset,
+    globalPermissions: configSnapshot.permissions,
+    globalTier: configSnapshot.toolTier,
   }, { snapshot: reservationSnapshot });
   if (!reservationResult.allowed) {
     agentAudit.write({
@@ -1586,7 +1585,7 @@ function requireReadSurfaceAccess(
       blockedReason: reservationResult.reason,
       ip: caller.ip,
     });
-    throw new McpError(ErrorCode.InvalidRequest, `Blocked by agent grant: ${reservationResult.reason}`);
+    throw new McpError(ErrorCode.InvalidRequest, clientDenial(caller, reservationResult.reason));
   }
 
   return {
@@ -1628,14 +1627,15 @@ server.setRequestHandler(ListResourcesRequestSchema, async () => {
   }
 });
 
-server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({
-  resourceTemplates: [
+server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => {
+  const visible = visibleForRequest();
+  const resourceTemplates = [
     {
       uriTemplate: "email://{folder}/{id}",
       name: "Email Message",
       title: "Individual Email",
       description:
-        "Full content of a specific email. folder = IMAP folder path (e.g. INBOX), id = numeric UID from get_emails.",
+        "Full content of a specific email. folder = IMAP folder path (e.g. INBOX), id = numeric IMAP UID.",
       mimeType: "application/json",
     },
     {
@@ -1646,8 +1646,9 @@ server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({
         "Folder metadata and message counts. path = URL-encoded folder path (e.g. INBOX, Folders%2FWork).",
       mimeType: "application/json",
     },
-  ],
-}));
+  ].filter(resource => visible.has(resource.uriTemplate.startsWith("email:") ? "get_email_by_id" : "get_folders"));
+  return { resourceTemplates };
+});
 
 server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
   return tracer.span('mcp.resource_read', { uri: request.params.uri }, async () => {
@@ -1734,8 +1735,9 @@ server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
 // PROMPTS
 // ═════════════════════════════════════════════════════════════════════════════
 
-server.setRequestHandler(ListPromptsRequestSchema, async () => ({
-  prompts: [
+server.setRequestHandler(ListPromptsRequestSchema, async () => {
+  const visible = visibleForRequest();
+  const prompts = [
     {
       name: "triage_inbox",
       title: "Triage Inbox",
@@ -1791,8 +1793,10 @@ server.setRequestHandler(ListPromptsRequestSchema, async () => ({
         { name: "sampleCount", description: "How many recent sent emails to include as tone samples (default 5, max 20)", required: false },
       ],
     },
-  ],
-}));
+  ].filter(prompt => visible.has(prompt.name === "compose_reply" ? "get_email_by_id" :
+    prompt.name === "thread_summary" ? "get_thread" : "get_emails"));
+  return { prompts };
+});
 
 server.setRequestHandler(GetPromptRequestSchema, async (request) => {
   const { name, arguments: args = {} } = request.params;
@@ -1839,7 +1843,7 @@ For each email, assess:
 2. Suggested action: reply_needed / archive / delete / forward / snooze
 3. If reply_needed: one-sentence draft response
 
-After presenting your assessment, wait for the user to approve actions, then use the available tools (reply_to_email, archive_email, delete_email, move_email) to carry them out. Include account_id="${access.accountId}" on every follow-up tool call so it remains bound to this mailbox even if the active account changes.`,
+After presenting your assessment, wait for the user to approve actions, then use only the tools listed for this agent to carry them out. Include account_id="${access.accountId}" on every follow-up tool call so it remains bound to this mailbox even if the active account changes.`,
             },
           },
         ],
@@ -1895,7 +1899,7 @@ Match the tone and formality of the original. Keep it concise.
 Original email:
 ${emailContent}
 
-When ready, use reply_to_email with emailId="${emailId}" and account_id="${access.accountId}" to send.`,
+If the user approves and sending is available, reply with emailId="${emailId}" and account_id="${access.accountId}" to send.`,
             },
           },
         ],
@@ -1991,7 +1995,7 @@ Group them by sender domain and present a list of:
 2. Transactional emails (receipts, notifications — keep or archive)
 3. Personal / important emails (do not touch)
 
-After the user reviews, use bulk_delete_emails or bulk_move_emails with account_id="${access.accountId}" to take action on approved groups.`,
+After the user reviews, use only available tools with account_id="${access.accountId}" to take action on approved groups.`,
             },
           },
         ],
@@ -2006,7 +2010,7 @@ After the user reviews, use bulk_delete_emails or bulk_move_emails with account_
       if (allowedFolders) {
         throw new McpError(
           ErrorCode.InvalidRequest,
-          "Blocked: thread_summary can traverse multiple folders and is unavailable to folder-restricted agents. Use get_email_by_id with an allowed folder instead.",
+          "Blocked: thread_summary can traverse multiple folders and is unavailable to folder-restricted agents.",
         );
       }
       let emailContent = "Could not load the email.";
@@ -2030,7 +2034,7 @@ After the user reviews, use bulk_delete_emails or bulk_move_emails with account_
             role: "user" as const,
             content: {
               type: "text" as const,
-      text: `Summarize the following email thread. If there are earlier messages referenced, use search_emails with account_id="${access.accountId}" to find them (search by subject or sender).
+      text: `Summarize the following email thread. If mailbox search is available, look for earlier messages by subject or sender with account_id="${access.accountId}".
 
 Starting email (ID: ${emailId}):
 ${emailContent}
@@ -2098,7 +2102,7 @@ When drafting, produce:
 1. A suggested subject line
 2. The body of the new email
 
-Then, if the user approves, use send_email with to="${recipient}" and account_id="${access.accountId}" to send it.`,
+Then, if the user approves and sending is available, send with to="${recipient}" and account_id="${access.accountId}" to send it.`,
             },
           },
         ],
@@ -2120,7 +2124,7 @@ export function createSessionServer(): Server {
     { name: "mailpouch", version: _pkgVersion },
     {
       capabilities: {
-        tools: { listChanged: false },
+        tools: { listChanged: true },
         resources: { listChanged: false, subscribe: false },
         prompts: { listChanged: false },
       },
@@ -2841,7 +2845,7 @@ function _rebuildTray(): void {
 }
 
 async function _initTray(): Promise<void> {
-  // Claude Desktop / VS Code strip DISPLAY from stdio-spawned children
+  // Some desktop AI clients strip DISPLAY from stdio-spawned children
   // even on graphical hosts — copy it from the parent's environ before
   // the precondition check so GTK can connect.
   inheritDisplayFromParent();
@@ -2962,7 +2966,7 @@ async function main() {
 
   // `mailpouch daemon [--host H] [--port P]` runs the shared HTTP daemon
   // explicitly — forces the HTTP transport regardless of `remoteMode` so many
-  // clients (Claude Code over HTTP, cowork, headless service accounts) share
+  // clients (interactive AI apps and headless service accounts) share
   // one IMAP connection. It is a deliberate, user-started process (run it in a
   // tmux / login session) — NOT an autostart.
   const argVal = (flag: string): string | undefined => {
@@ -3117,8 +3121,7 @@ async function main() {
   }
 
   // ── Instance singleton guard (Cluster 2, 2026-05-31 report) ───────────────
-  // The MCP is launched per client (Claude Desktop, VS Code, every
-  // `claude --continue` session). Each instance otherwise opens its OWN IMAP
+  // A local server is launched per client session. Each instance otherwise opens its own IMAP
   // IDLE/auth loop against the same mailbox — a compounded connection leak.
   // This process connects EVERY account in one configuration profile, so the
   // lock must cover the profile rather than only its currently active mailbox.
@@ -3374,7 +3377,7 @@ async function main() {
 
     // Transport selection: HTTP when remoteMode=true in the config (with a
     // bearer token or OAuth), otherwise the default stdio transport that
-    // Claude Desktop spawns.
+    // the AI client spawns.
     const loadedCfg = loadConfig();
     const remoteCn = loadedCfg?.connection;
     // Prefer keychain-stored remote secrets over the (legacy) plaintext
@@ -3404,7 +3407,7 @@ async function main() {
       );
     }
     // MAILPOUCH_FORCE_STDIO=1 forces stdio for this spawn even when the config
-    // has remoteMode:true — lets a stdio MCP-client entry (e.g. Claude Code)
+    // has remoteMode:true — lets a stdio MCP client entry
     // coexist with the shared HTTP daemon config without a duplicate file.
     // `mailpouch daemon` forces HTTP regardless of remoteMode (and ignores
     // FORCE_STDIO — running the daemon is an explicit HTTP intent).
@@ -3456,7 +3459,7 @@ async function main() {
       const transport = new StdioServerTransport();
       await server.connect(transport);
       logger.info("mailpouch started on stdio transport.", "MCPServer");
-      // When the MCP client (Claude cowork) exits, stdin closes.  Treat that
+      // When the MCP client exits, stdin closes.  Treat that
       // as a graceful-quit signal so the tray and settings server shut down
       // rather than keeping the process alive indefinitely.
       process.stdin.on("close", () => {

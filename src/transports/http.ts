@@ -320,6 +320,8 @@ export async function startHttpTransport(opts: HttpTransportOptions): Promise<Ht
                 clientId: acct.clientId,
                 clientName: acct.clientName,
                 preset: acct.preset,
+                toolTier: acct.toolTier,
+                toolOverrides: acct.toolOverrides,
                 conditions: acct.conditions,
               });
               return true;
@@ -453,7 +455,7 @@ export async function startHttpTransport(opts: HttpTransportOptions): Promise<Ht
             if (grant && grant.status === "active" && grantHasExpired(grant)) {
               // Best-effort status materialization; rejection + token revocation
               // do not depend on this write succeeding.
-              try { opts.agentGrants.markExpired(grant.clientId); } catch { /* fail closed below */ }
+              try { opts.agentGrants.markExpired(grant.clientId, grant.approvedAt); } catch { /* fail closed below */ }
             }
             const n = oauthStore.revokeTokensForClient(rec.clientId);
             if (n > 0) logger.info(`Revoked ${n} OAuth token(s) for inactive grant ${rec.clientId}`, "HTTPTransport");
@@ -514,7 +516,7 @@ export async function startHttpTransport(opts: HttpTransportOptions): Promise<Ht
               const inactive = !grant || grant.status !== "active" || grantHasExpired(grant);
               if (inactive) {
                 if (grant && grant.status === "active" && grantHasExpired(grant)) {
-                  try { opts.agentGrants.markExpired(grant.clientId); } catch { /* fail closed below */ }
+                  try { opts.agentGrants.markExpired(grant.clientId, grant.approvedAt); } catch { /* fail closed below */ }
                 }
                 res.statusCode = 401;
                 res.setHeader("WWW-Authenticate", 'Bearer realm="mailpouch", error="invalid_token"');

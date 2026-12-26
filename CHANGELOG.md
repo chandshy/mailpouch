@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.2.0] — 2026-12-26
+
+### Added
+
+- **Permissions → Tool Tier** previews Core, Extended and Complete. Save a tier without rewriting tool switches or restarting Mailpouch.
+- **Agents → Edit permissions** gives each interactive client and service account its own tier, inherited defaults, individual Allow and Block choices, and hourly caps. A user can enable selected Extended tools for a Core agent.
+- Connected MCP clients receive a tool-list change notification when their available tools change.
+
+### Changed
+
+- New profiles start with Core and read-only access. Core covers basic email. Extended adds archive, bulk mail actions, analytics, advanced search, scheduling, SimpleLogin and Proton Pass. Complete adds deletion, moves to Trash, and Bridge and server controls.
+- Tool listing and direct calls follow the same tier and permission checks. Discovery also removes references to hidden tools from descriptions, schemas and related prompts.
+- Setup uses general AI client instructions. App-specific installers and configuration formats remain available.
+- Approval of an identified agent’s permission request adds the reviewed tools to that agent alone. Existing blocks, restrictions and shared limits still apply.
+
+### Fixed
+
+- Preserve service-account edits and expiry across sign-in and restart. Reject stale form saves after another approval or revocation.
+- Retry one dropped connection when reporting a Bridge test result to GitHub.
+
 ## [4.1.0] — 2026-12-26
 
 ### Added

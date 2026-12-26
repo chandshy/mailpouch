@@ -25,6 +25,7 @@ import { AgentAuditLog } from "../agents/audit.js";
 import { ServiceAccountStore } from "../agents/service-account-store.js";
 import { registerAgentServices } from "../agents/registry.js";
 import { readRegistry } from "../accounts/registry.js";
+import { defaultConfig, buildPermissions, loadConfig, saveConfig } from "../config/loader.js";
 
 interface Resp { status: number; headers: http.IncomingHttpHeaders; body: string; }
 
@@ -218,6 +219,78 @@ describe("LAN settings bootstrap session", () => {
       expect((await request(port, "GET", "/api/status")).status).toBe(200);
     } finally {
       close();
+    }
+  });
+});
+
+describe("tool tiers and agent settings over HTTP", () => {
+  it("persists a tier alone without altering hidden custom switches or rates", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mp-tier-"));
+    vi.stubEnv("HOME", dir);
+    vi.stubEnv("USERPROFILE", dir);
+    vi.stubEnv("MAILPOUCH_CONFIG", join(dir, "test.json"));
+    vi.stubEnv("MAILPOUCH_TIER", "");
+    const config = defaultConfig();
+    config.permissions = buildPermissions("custom");
+    config.permissions.tools.delete_email = { enabled: false, rateLimit: 3, rateLimitWindow: "day" };
+    config.permissions.tools.bulk_move_emails = { enabled: true, rateLimit: 10, rateLimitWindow: "minute" };
+    saveConfig(config);
+    const { port, close } = await listen(createSettingsServer({ port: 8765, lan: false, accessToken: null, scheme: "http" }));
+    try {
+      const headers = { "x-csrf-token": await csrfFrom(port), origin: 'http://127.0.0.1:' + port, "content-type": "application/json" };
+      const post = (toolTier: unknown) => request(port, "POST", "/api/config", {
+        headers, body: JSON.stringify({ toolTier, configResetGeneration: 0 }),
+      });
+      for (const tier of ["extended", "core", "complete", "core"]) {
+        expect((await post(tier)).status).toBe(200);
+        const current = JSON.parse((await request(port, "GET", "/api/config")).body);
+        expect(current.toolTier).toBe(tier);
+        expect(current.effectiveToolTier).toBe(tier);
+        expect(current.permissions).toEqual(config.permissions);
+      }
+      for (const bad of ["everything", "Core", 1, null]) expect((await post(bad)).status).toBe(400);
+      expect(loadConfig()?.toolTier).toBe("core");
+      vi.stubEnv("MAILPOUCH_TIER", "extended");
+      expect(JSON.parse((await request(port, "GET", "/api/config")).body)).toMatchObject({
+        toolTier: "core", effectiveToolTier: "extended", toolTierOverride: "extended",
+      });
+    } finally {
+      close();
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects invalid policies and stale approvals without changing another agent", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mp-http-agents-"));
+    vi.stubEnv("HOME", dir);
+    vi.stubEnv("USERPROFILE", dir);
+    vi.stubEnv("MAILPOUCH_CONFIG", join(dir, "test.json"));
+    const store = new AgentGrantStore(join(dir, "grants.json"));
+    registerAgentServices(store, new AgentAuditLog({ path: join(dir, "audit.jsonl") }));
+    for (const clientId of ["one", "two"]) store.createPending({ clientId, clientName: clientId });
+    const { port, close } = await listen(createSettingsServer({ port: 8765, lan: false, accessToken: null, scheme: "http" }));
+    try {
+      const headers = { "x-csrf-token": await csrfFrom(port), origin: 'http://127.0.0.1:' + port, "content-type": "application/json" };
+      const approve = (body: unknown) => request(port, "POST", "/api/agents/one/approve", {
+        headers, body: JSON.stringify(body),
+      });
+      const policy = { preset: "global", toolTier: "core", toolOverrides: { archive_email: "allow", get_thread: false } };
+      expect((await approve({ ...policy, toolTier: "other" })).status).toBe(400);
+      expect((await approve({ ...policy, toolOverrides: { send_email: "yes" } })).status).toBe(400);
+      expect(store.get("one")?.status).toBe("pending");
+      expect((await approve({ ...policy, expectedStatus: "pending" })).status).toBe(200);
+      const first = store.get("one")!;
+      expect(first).toMatchObject(policy);
+      expect((await approve({ ...policy, toolTier: "extended", expectedApprovedAt: first.approvedAt })).status).toBe(200);
+      expect((await approve({ ...policy, expectedApprovedAt: first.approvedAt })).status).toBe(409);
+      expect(store.get("one")?.toolTier).toBe("extended");
+      expect(store.get("two")?.status).toBe("pending");
+    } finally {
+      close();
+      store.close();
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

@@ -28,7 +28,8 @@ import {
 } from "../config/loader.js";
 import { checkConnections, type ProtocolCheck } from "./connection-check.js";
 import {
-  ALL_TOOLS,
+  effectiveToolTier,
+  toolsForTier,
   TOOL_CATEGORIES,
   type PermissionPreset,
   type ServerConfig,
@@ -234,6 +235,7 @@ export function printNonInteractive(): void {
     process.stdout.write(`SMTP          : ${cfg.connection.smtpHost}:${cfg.connection.smtpPort}\n`);
     process.stdout.write(`IMAP          : ${cfg.connection.imapHost}:${cfg.connection.imapPort}\n`);
     process.stdout.write(`Preset        : ${cfg.permissions.preset}\n`);
+    process.stdout.write(`Tool tier     : ${effectiveToolTier(cfg.toolTier)}\n`);
     process.stdout.write(`Bridge cert   : ${cfg.connection.bridgeCertPath || "(none)"}\n`);
   } else {
     process.stdout.write(`Config file   : ${path} (not found — read-only defaults apply)\n`);
@@ -336,6 +338,9 @@ function renderEscalationRecord(e: EscalationRecord, ansi: boolean): string {
   const lines: string[] = [
     `${bold}${warn}  ⚠ Pending Escalation Request${rst}`,
     `  ${gray}ID:${rst}       ${e.id}`,
+    e.requestedByClientId && e.requestedByClientId !== "stdio"
+      ? `  Only for ${stripAnsi(e.requestedByClientName ?? "")} (${stripAnsi(e.requestedByClientId)}) · existing blocks and limits remain`
+      : "  Changes global permissions for all agents following defaults",
     `  ${gray}From:${rst}     ${e.currentPreset}  ${warn}→${rst}  ${cyan}${e.targetPreset}${rst}`,
     `  ${gray}Reason:${rst}   ${stripAnsi(e.reason)}`,
     `  ${gray}Expires:${rst}  in ${secsLeft < 60 ? err : warn}${minStr}${rst}`,
@@ -353,9 +358,9 @@ function renderEscalationRecord(e: EscalationRecord, ansi: boolean): string {
 
 const PRESETS: { id: PermissionPreset; label: string; desc: string }[] = [
   { id: "read_only",  label: "Read-Only",   desc: "Reading unlimited — all writes blocked"                     },
-  { id: "supervised", label: "Supervised",  desc: "All tools; sending ≤200/hr, deletion ≤20/hr, bulk ≤100/hr" },
+  { id: "supervised", label: "Supervised",  desc: "All tools in your tier, with rate limits on sensitive actions" },
   { id: "send_only",  label: "Send-Only",   desc: "Reading unlimited; send ≤50/hr — actions/deletion disabled" },
-  { id: "full",       label: "Full Access", desc: `All ${ALL_TOOLS.length} tools, no rate limits — full agent trust` },
+  { id: "full",       label: "Full Access", desc: "All tools in your tier, no shared rate limits" },
 ];
 
 function ansiDraw(st: AnsiState): void {
@@ -411,6 +416,7 @@ function ansiDraw(st: AnsiState): void {
       ["SMTP token",     cn.smtpToken ? "••••••••" : "(none)"],
       ["Debug",          cn.debug ? "enabled" : "off"],
       ["Preset",         st.cfg.permissions.preset],
+      ["Tool tier",      effectiveToolTier(st.cfg.toolTier)],
     ];
 
     // Enabled tools per category
@@ -421,8 +427,10 @@ function ansiDraw(st: AnsiState): void {
 
     out.push("\n");
     out.push(C.bold + "  Tool permissions\n" + C.reset);
-    for (const [, cat] of Object.entries(TOOL_CATEGORIES)) {
-      const tools = cat.tools as readonly string[];
+    const available = toolsForTier(effectiveToolTier(st.cfg.toolTier));
+    for (const cat of Object.values(TOOL_CATEGORIES)) {
+      const tools = cat.tools.filter(tool => available.has(tool));
+      if (!tools.length) continue;
       const perms = st.cfg.permissions.tools;
       const allEnabled = tools.every(t => perms[t as keyof typeof perms]?.enabled !== false);
       const someEnabled = tools.some(t => perms[t as keyof typeof perms]?.enabled !== false);
@@ -739,7 +747,9 @@ export async function runAnsiTUI(serverPort: number, startServerFn: (port: numbe
               process.stdin.setRawMode(true);
               if (ans.trim() === "APPROVE") {
                 const result = approveEscalation(e.id, "terminal_tui");
-                if (result.ok) {
+                if (result.ok && result.clientId) {
+                  process.stdout.write(C.bGreen + "\n  Approved for this agent only.\n" + C.reset);
+                } else if (result.ok) {
                   try {
                     const cfg = savePresetFromFreshConfig(result.targetPreset);
                     st.cfg = cfg;
@@ -864,11 +874,15 @@ export async function runPlainTUI(serverPort: number, startServerFn: (port: numb
     process.stdout.write(`SMTP token  : ${cn.smtpToken ? "set" : "(none)"}\n`);
     process.stdout.write(`Debug       : ${cn.debug ? "yes" : "no"}\n`);
     process.stdout.write(`Preset      : ${cfg.permissions.preset}\n`);
+    process.stdout.write(`Tool Tier   : ${effectiveToolTier(cfg.toolTier)}\n`);
     process.stdout.write("\n── Tool permissions ──\n");
-    for (const [, cat] of Object.entries(TOOL_CATEGORIES)) {
+    const available = toolsForTier(effectiveToolTier(cfg.toolTier));
+    for (const cat of Object.values(TOOL_CATEGORIES)) {
+      const tools = cat.tools.filter(tool => available.has(tool));
+      if (!tools.length) continue;
       const perms = cfg.permissions.tools;
-      const enabled = cat.tools.filter(t => perms[t as keyof typeof perms]?.enabled !== false).length;
-      process.stdout.write(`${cat.label.padEnd(20)}: ${enabled}/${cat.tools.length} tools enabled\n`);
+      const enabled = tools.filter(t => perms[t as keyof typeof perms]?.enabled !== false).length;
+      process.stdout.write(`${cat.label.padEnd(20)}: ${enabled}/${tools.length} tools enabled\n`);
     }
     await ask("\nPress Enter to continue...");
   }
@@ -950,7 +964,9 @@ export async function runPlainTUI(serverPort: number, startServerFn: (port: numb
         const confirm = (await ask("  Type APPROVE to confirm: ")).trim();
         if (confirm === "APPROVE") {
           const result = approveEscalation(e.id, "terminal_tui");
-          if (result.ok) {
+          if (result.ok && result.clientId) {
+            process.stdout.write("Approved for this agent only.\n");
+          } else if (result.ok) {
             try {
               savePresetFromFreshConfig(result.targetPreset);
               process.stdout.write(`Approved. New preset: ${result.targetPreset}\n`);

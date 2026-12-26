@@ -67,13 +67,26 @@ Restart the MCP client after changing its configuration.
 
 ## Permissions and agent approval
 
-The default preset is Read-Only. Send-Only adds bounded sending and scheduling;
-Supervised enables all categories with rate limits; Full removes rate limits;
-Custom controls tools individually.
+Open [Settings → Permissions](http://127.0.0.1:8766/#permissions).
+Choose a **Tool Tier** and click **Save tier**. Switching tiers preserves your
+existing permissions and takes effect without restarting the daemon.
 
-New interactive clients appear in Settings → Agents. Approve the exact pending
-client and choose its preset, expiry, account, and optional folder/IP limits.
-Revocation takes effect on the next tool call.
+- **Core** covers basic email. New installations start here with Read-Only access.
+- **Extended** adds archive, bulk actions, analytics, advanced search, scheduling,
+  SimpleLogin and Proton Pass. For example, if `archive_email` and
+  `bulk_move_emails` are already allowed, changing Core to Extended is enough.
+- **Complete** adds deletion, moves to Trash and Bridge and server controls.
+
+In [Settings → Agents](http://127.0.0.1:8766/#agents), choose a pending client
+or open **Active → Edit permissions**. Leave the preset and tier on their global
+defaults to follow future changes. To enable one advanced tool on Core, check
+**Show Extended tools for individual exceptions**, choose **Allow** for that tool
+and save. To give this agent a different tier, use its **Tool Tier** selector.
+
+**Allow** can override a global block for one agent. **Block** hides the tool and
+rejects calls. A zero hourly cap also blocks the tool. **Reset tools to global**
+removes individual tool and tier choices and caps while keeping expiry, account,
+folder and IP restrictions. Revocation takes effect on the next call.
 
 Headless clients should use a service account:
 
@@ -162,8 +175,10 @@ escalation; repeatedly retrying does not bypass it.
 
 ### Tool list is shorter than expected
 
-SimpleLogin and Proton Pass tools are advertised only when configured. Restart
-the MCP client after enabling an integration so it refreshes `tools/list`.
+Check the global and agent tiers, preset, individual blocks and hourly caps.
+A launch setting of `MAILPOUCH_TIER` forces one tier for all agents. SimpleLogin
+and Proton Pass also require their integration credentials. Refresh `tools/list`
+or reconnect if the AI client caches a previous list.
 
 ### Remote client receives 401
 

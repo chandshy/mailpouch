@@ -17,9 +17,8 @@
 import { formatServiceAccountBearer, type ServiceAccountStore } from "../agents/service-account-store.js";
 import type { AgentGrantStore } from "../agents/grant-store.js";
 import { isServiceAccountGrant } from "../agents/grant-store.js";
-import { PERMISSION_PRESETS, type PermissionPreset } from "../config/schema.js";
 import { defaultConfig, loadConfig } from "../config/loader.js";
-import type { GrantConditions } from "../agents/types.js";
+import { AGENT_PRESETS, type AgentPreset, type GrantConditions } from "../agents/types.js";
 import { MCP_CLIENT_IDS, buildMcpClientTemplate, type McpClientId } from "../settings/mcp-clients.js";
 
 export interface AgentCliDeps {
@@ -31,7 +30,7 @@ export interface AgentCliDeps {
 }
 
 const USAGE = `Usage:
-  mailpouch agent issue --name <name> --preset <${PERMISSION_PRESETS.join("|")}> [--expires <iso8601>] [--folder a,b,c] [--client <${MCP_CLIENT_IDS.join("|")}>] [--url <mcp-url>]
+  mailpouch agent issue --name <name> --preset <${AGENT_PRESETS.join("|")}> [--expires <iso8601>] [--folder a,b,c] [--client <${MCP_CLIENT_IDS.join("|")}>] [--url <mcp-url>]
   mailpouch agent list
   mailpouch agent revoke <client_id>
   mailpouch agent prune [--days <n>] [--dry-run]`;
@@ -88,10 +87,10 @@ export async function runAgentCli(argv: string[], deps: AgentCliDeps): Promise<n
   switch (sub) {
     case "issue": {
       const name = flags.name?.trim();
-      const preset = flags.preset?.trim() as PermissionPreset | undefined;
+      const preset = flags.preset?.trim() as AgentPreset | undefined;
       if (!name) { err("error: --name is required."); err(USAGE); return 2; }
-      if (!preset || !PERMISSION_PRESETS.includes(preset)) {
-        err(`error: --preset must be one of ${PERMISSION_PRESETS.join(", ")}.`); err(USAGE); return 2;
+      if (!preset || !AGENT_PRESETS.includes(preset)) {
+        err(`error: --preset must be one of ${AGENT_PRESETS.join(", ")}.`); err(USAGE); return 2;
       }
       const conditions: GrantConditions = {};
       if (flags.expires) {

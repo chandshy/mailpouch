@@ -2,107 +2,13 @@
 import nodePath from "path";
 import { fileURLToPath } from "url";
 import { readFileSync } from "fs";
-import { ALL_TOOLS, TOOL_CATEGORIES } from "../config/schema.js";
-import type { PermissionPreset, ToolName } from "../config/schema.js";
-import type { GrantConditions } from "../agents/types.js";
+import { ALL_TOOLS, TOOL_CATEGORIES, TOOL_TIERS, toolsForTier } from "../config/schema.js";
+import { agentEditorHtml, agentEditorScript } from "./agent-editor.js";
+import { LOCAL_CLIENT_INSTALLERS } from "./client-install.js";
 import { buildStyles } from "./styles.js";
 
 const _moduleDir = nodePath.dirname(fileURLToPath(import.meta.url));
 const _pkgJsonPath = nodePath.resolve(_moduleDir, "../../package.json");
-
-interface GrantForModal {
-  preset: PermissionPreset;
-  conditions?: GrantConditions;
-  toolOverrides?: Partial<Record<ToolName, boolean>>;
-  note?: string;
-}
-
-interface OverrideGroupState {
-  checked: boolean;
-  indeterminate: boolean;
-}
-
-export interface GrantModalState {
-  preset: PermissionPreset;
-  duration: "1h" | "24h" | "7d" | "never" | "custom";
-  customExpiry: string;
-  folders: string;
-  ipPins: string;
-  note: string;
-  denyDelete: OverrideGroupState;
-  denySend: OverrideGroupState;
-}
-
-export function grantModalState(currentGrant: GrantForModal | null): GrantModalState {
-  const conditions = currentGrant?.conditions;
-  const overrides = currentGrant?.toolOverrides;
-  const group = (tools: ToolName[]): OverrideGroupState => {
-    const denied = tools.filter(tool => overrides?.[tool] === false).length;
-    return { checked: denied === tools.length, indeterminate: denied > 0 && denied < tools.length };
-  };
-  const expiry = conditions?.expiresAt;
-  const expiryDate = expiry ? new Date(expiry) : null;
-  return {
-    preset: currentGrant?.preset ?? "supervised",
-    duration: currentGrant ? (expiry ? "custom" : "never") : "1h",
-    customExpiry: expiryDate
-      ? new Date(expiryDate.getTime() - expiryDate.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
-      : "",
-    folders: (conditions?.folderAllowlist ?? []).join(", "),
-    ipPins: (conditions?.ipPins ?? []).join(", "),
-    note: currentGrant?.note ?? "",
-    denyDelete: group(["delete_email", "bulk_delete_emails"]),
-    denySend: group(["send_email", "reply_to_email", "forward_email"]),
-  };
-}
-
-export function buildGrantApprovalBody(
-  currentGrant: GrantForModal | null,
-  form: GrantModalState,
-  now = Date.now(),
-): { preset: PermissionPreset; conditions?: GrantConditions; toolOverrides?: Partial<Record<ToolName, boolean>>; note?: string } {
-  let expiresAt: string | undefined;
-  if (form.duration === "1h") expiresAt = new Date(now + 60 * 60_000).toISOString();
-  else if (form.duration === "24h") expiresAt = new Date(now + 24 * 60 * 60_000).toISOString();
-  else if (form.duration === "7d") expiresAt = new Date(now + 7 * 24 * 60 * 60_000).toISOString();
-  else if (form.duration === "custom" && form.customExpiry) {
-    const originalExpiry = currentGrant?.conditions?.expiresAt;
-    expiresAt = originalExpiry && form.customExpiry === grantModalState(currentGrant).customExpiry
-      ? originalExpiry
-      : new Date(form.customExpiry).toISOString();
-  }
-
-  const folderAllowlist = form.folders.split(",").map(value => value.trim()).filter(Boolean);
-  const ipPins = form.ipPins.split(",").map(value => value.trim()).filter(Boolean);
-  const conditions: GrantConditions = { ...(currentGrant?.conditions ?? {}) };
-  delete conditions.expiresAt;
-  delete conditions.folderAllowlist;
-  delete conditions.ipPins;
-  if (expiresAt) conditions.expiresAt = expiresAt;
-  if (folderAllowlist.length) conditions.folderAllowlist = folderAllowlist;
-  if (ipPins.length) conditions.ipPins = ipPins;
-
-  const toolOverrides = { ...(currentGrant?.toolOverrides ?? {}) };
-  const original = grantModalState(currentGrant);
-  const applyGroup = (next: OverrideGroupState, previous: OverrideGroupState, tools: ToolName[]): void => {
-    if (next.checked === previous.checked && next.indeterminate === previous.indeterminate) return;
-    if (next.indeterminate) return;
-    for (const tool of tools) {
-      if (next.checked) toolOverrides[tool] = false;
-      else delete toolOverrides[tool];
-    }
-  };
-  applyGroup(form.denyDelete, original.denyDelete, ["delete_email", "bulk_delete_emails"]);
-  applyGroup(form.denySend, original.denySend, ["send_email", "reply_to_email", "forward_email"]);
-
-  const note = form.note === (currentGrant?.note ?? "") ? currentGrant?.note : (form.note.trim() || undefined);
-  return {
-    preset: form.preset,
-    conditions: Object.keys(conditions).length ? conditions : undefined,
-    toolOverrides: Object.keys(toolOverrides).length ? toolOverrides : undefined,
-    note,
-  };
-}
 
 export function buildShellHtml(csrfToken: string, runningPort = 8766, cspNonce = ""): string {
   const toolsJson = JSON.stringify(ALL_TOOLS);
@@ -199,12 +105,13 @@ ${buildStyles(cspNonce)}
 
 <script nonce="${cspNonce}">
 (function() {
-  ${grantModalState.toString()}
-  ${buildGrantApprovalBody.toString()}
+  ${agentEditorScript()}
 
   // ── Constants ─────────────────────────────────────────────────────────────
   const ALL_TOOLS  = ${toolsJson};
   const CATEGORIES = ${categoriesJson};
+  const TIER_TOOLS = ${JSON.stringify(Object.fromEntries(TOOL_TIERS.map(tier => [tier, [...toolsForTier(tier)]])))};
+  const TIER_NAMES = { core:'Core', extended:'Extended', complete:'Complete' };
   const __distIndexPath = ${distIndexPath};
   const PKG_VERSION   = ${pkgVersionJson};
   const PKG_NAME      = ${pkgNameJson};
@@ -282,8 +189,6 @@ ${buildStyles(cspNonce)}
   // ignored for ALL inline scripts including event handlers. All button wiring
   // must go through these delegated listeners — no onclick= attributes anywhere.
   document.addEventListener('click', function(e) {
-    // Prevent category toggle when clicking the All checkbox label inside the header
-    if (e.target.closest('.category-header .toggle-wrap')) return;
     const tabEl = e.target.closest('[data-tab]');
     if (tabEl && !tabEl.disabled) { e.preventDefault(); showTab(tabEl.dataset.tab, tabEl); return; }
     const el = e.target.closest('[data-action]');
@@ -299,10 +204,6 @@ ${buildStyles(cspNonce)}
     if (e.target.closest('[data-submit]')) e.preventDefault();
   });
   document.addEventListener('change', function(e) {
-    // Grant modal duration radio buttons don't use data-change — handle directly
-    if (e.target.name === 'gm-dur') {
-      document.getElementById('gm-custom-expiry').style.display = (e.target.value === 'custom') ? '' : 'none';
-    }
     const el = e.target.closest('[data-change]');
     if (el) _dispatch(el.dataset.change, el);
   });
@@ -328,6 +229,8 @@ ${buildStyles(cspNonce)}
       case 'checkPortMismatch':         return checkPortMismatch();
       case 'resetPort':                 return void (document.getElementById(el.dataset.field).value = el.dataset.value);
       // Permissions tab
+      case 'previewTier':               return previewTier();
+      case 'saveTier':                  return saveTier();
       case 'savePermissions':           return savePermissions();
       case 'applyPreset':               return applyPreset(el.dataset.preset);
       case 'restoreCustom':             return restoreCustom();
@@ -344,16 +247,21 @@ ${buildStyles(cspNonce)}
       case 'detectCertPathAf':          return detectCertPath('af-cert');
       case 'uploadCertAf':              return document.getElementById('af-cert-file').click();
       // Agents tab
+      case 'refreshAgents':             return refreshAgents();
       case 'switchAgentFilter':         return switchAgentFilter(el.dataset.filter);
-      case 'approveGrant':              return approveGrant(el.dataset.id, el.dataset.preset);
       case 'denyGrant':                 return denyGrant(el.dataset.id);
       case 'revokeGrant':               return revokeGrant(el.dataset.id);
-      case 'openGrantModal':            return openGrantModal(el.dataset.id, el.dataset.name, el.dataset.grant ? JSON.parse(el.dataset.grant) : null);
+      case 'openGrantModal':            return openGrantModal(el.dataset.id);
+      case 'updateGrantDuration':       return updateGrantDuration();
+      case 'updateGrantTools':          return updateGrantTools();
+      case 'changeGrantTool':           return changeGrantTool(el);
+      case 'changeGrantCap':            return changeGrantCap(el);
+      case 'resetGrantTools':           return resetGrantTools();
+      case 'filterGrantTools':          return filterGrantTools();
       case 'closeGrantModal':           return closeGrantModal();
       case 'submitGrantModal':          return submitGrantModal();
-      case 'openServiceAccountModal':   return openServiceAccountModal();
+      case 'openServiceAccountModal':   return openGrantModal();
       case 'closeServiceAccountModal':  return closeServiceAccountModal();
-      case 'submitServiceAccountModal': return submitServiceAccountModal();
       case 'revokeServiceAccount':      return revokeServiceAccount(el.dataset.id);
       case 'copySecret':                return copySecret();
       case 'copyServiceBearer':         return copyServiceBearer();
@@ -388,14 +296,10 @@ ${buildStyles(cspNonce)}
       case 'wizFinalSave':              return wizFinalSave();
       case 'wizCopySnippet':            return wizCopySnippet();
       case 'wizSetTransport':           return wizSetTransport(el);
-      case 'wizWriteClaudeCode':        return wizWriteClaudeCode();
-      case 'wizWriteClaudeDesktop':     return wizWriteClaudeDesktop();
-      case 'wizRestartClaude':          return wizRestartClaude();
-      case 'wizSkipRestart':            return wizSkipRestart();
-      // Connect-a-client (Setup tab)
       case 'setClientTransport':        return setClientTransport(el);
-      case 'writeClaudeCode':           return writeClaudeCode();
-      case 'writeClaudeDesktopFromSetup': return writeClaudeDesktopFromSetup();
+      case 'selectInstaller':           return selectInstaller(el.dataset.group);
+      case 'installClient':             return installClient(el.dataset.group, false);
+      case 'restartClient':             return installClient(el.dataset.group, true);
       case 'copyClientSnippet':         return copyClientSnippet();
       // File input change events
       case 'uploadCertChange':          return uploadCert(el, el.dataset.target);
@@ -691,119 +595,97 @@ ${buildStyles(cspNonce)}
   }
 
   // ══ AGENTS TAB LOGIC ══════════════════════════════════════════════════════
-  let agentFilter = 'pending';
+  let agentFilter = null;
+  let agentRows = [];
+  let agentDefaults = null;
   let agentEventSource = null;
+  let agentRefreshId = 0;
 
   function switchAgentFilter(which) {
     agentFilter = which;
-    ['pending','active','revoked','audit'].forEach(f => {
-      const b = document.getElementById('ag-filter-' + f);
-      if (b) b.style.fontWeight = (f === which ? '700' : '500');
-    });
-    document.getElementById('agents-list').style.display = (which === 'audit') ? 'none' : '';
-    document.getElementById('agents-audit').style.display = (which === 'audit') ? '' : 'none';
     refreshAgents();
   }
 
   async function refreshAgents() {
-    if (agentFilter === 'audit') { await loadAgentAudit(); return; }
-    const r = await fetch('/api/agents?status=' + encodeURIComponent(agentFilter));
-    const body = await r.json();
-    renderAgents(body.grants || []);
-    // Also update the counts on the filter buttons.
-    for (const s of ['pending','active','revoked']) {
-      const rr = await fetch('/api/agents?status=' + s);
-      const bb = await rr.json();
-      const el = document.getElementById('ag-count-' + s);
-      if (el) el.textContent = '(' + (bb.grants ? bb.grants.length : 0) + ')';
+    const run = ++agentRefreshId;
+    const container = document.getElementById('agents-list');
+    try {
+      const r = await fetch('/api/agents');
+      const body = await r.json();
+      if (run !== agentRefreshId) return;
+      if (!r.ok) throw new Error(body.error || 'Agent settings unavailable.');
+      agentRows = body.grants;
+      agentDefaults = { ...body.permissions, tier:body.toolTier, tierOverride:body.tierOverride };
+      const counts = {pending:0, active:0, expired:0, revoked:0};
+      for (const agent of agentRows) counts[agent.status]++;
+      if (!agentFilter) agentFilter = counts.pending ? 'pending' : 'active';
+      for (const status of Object.keys(counts)) {
+        document.getElementById('ag-count-' + status).textContent = counts[status];
+      }
+      for (const button of document.querySelectorAll('[data-action="switchAgentFilter"]')) {
+        button.setAttribute('aria-pressed', String(button.dataset.filter === agentFilter));
+      }
+      setPendingBadge(counts.pending);
+      document.getElementById('ag-create').disabled = false;
+      document.getElementById('agents-audit').hidden = agentFilter !== 'audit';
+      container.hidden = agentFilter === 'audit';
+      if (agentFilter === 'audit') await loadAgentAudit();
+      else renderAgents(agentRows.filter(g => g.status === agentFilter));
+    } catch (err) {
+      if (run !== agentRefreshId) return;
+      container.hidden = false;
+      container.textContent = err.message + ' Use Refresh to retry.';
+      document.getElementById('ag-create').disabled = true;
     }
-    updatePendingBadge();
   }
 
   async function updatePendingBadge() {
-    const r = await fetch('/api/agents?status=pending');
-    const b = await r.json();
-    const n = (b.grants || []).length;
+    try {
+      const r = await fetch('/api/agents?status=pending');
+      if (r.ok) setPendingBadge((await r.json()).grants.length);
+    } catch { /* Retry when the Agents tab opens. */ }
+  }
+
+  function setPendingBadge(count) {
     const badge = document.getElementById('agents-pending-badge');
     if (!badge) return;
-    if (n > 0) {
-      badge.textContent = String(n);
-      badge.style.display = '';
-    } else {
-      badge.style.display = 'none';
-    }
+    badge.textContent = String(count);
+    badge.style.display = count ? '' : 'none';
   }
 
   function renderAgents(grants) {
     const list = document.getElementById('agents-list');
     if (!grants.length) {
-      list.innerHTML = '<div class="hint" style="text-align:center;padding:30px">No grants in this view.</div>';
+      list.innerHTML = '<p class="ag-empty">' + (agentFilter === 'pending'
+        ? 'No agents are waiting for approval.' : 'No ' + escHtml(agentFilter) + ' agents.') + '</p>';
       return;
     }
-    const esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
     list.innerHTML = grants.map(g => {
-      const badge = g.status === 'pending' ? '🔴 pending'
-                  : g.status === 'active'  ? '🟢 active'
-                  : g.status === 'revoked' ? '⚪ revoked'
-                  : g.status === 'expired' ? '🟡 expired' : g.status;
-      // Distinguish a local (stdio) agent from a remote one when acknowledging.
-      const origin = (g.transport === 'stdio' || String(g.clientId).startsWith('stdio:'))
-        ? ' <span style="color:#888;font-size:11px">· 🖥 local</span>' : '';
-      const lastCall = g.lastCallAt ? new Date(g.lastCallAt).toLocaleString() : 'never';
-      const expiry = g.conditions && g.conditions.expiresAt
-        ? 'expires ' + new Date(g.conditions.expiresAt).toLocaleString() : 'no expiry';
-      // Registration context shown on the card so the user has info to decide.
-      const registered = g.createdAt ? new Date(g.createdAt).toLocaleString() : '';
-      const fromIp = g.registeredFromIp ? ' · from ' + esc(g.registeredFromIp) : '';
-      // Live MCP-handshake connection info (distinct from the DCR client_name).
-      const mcpClient = g.mcpClientName
-        ? 'MCP client: ' + esc(g.mcpClientName) + (g.mcpClientVersion ? ' v' + esc(g.mcpClientVersion) : '')
-          + (g.transport ? ' · ' + esc(g.transport) : '')
-          + (g.lastConnectedAt ? ' · last connected ' + esc(new Date(g.lastConnectedAt).toLocaleString()) : '')
-        : '';
-      const cidEsc  = esc(g.clientId);
-      const nameEsc = esc(g.clientName);
-      const grantJson = esc(JSON.stringify({
-        preset: g.preset,
-        conditions: g.conditions || null,
-        toolOverrides: g.toolOverrides || null,
-        note: g.note || '',
-      }));
-      // Service accounts (client_credentials) are credential-backed and
-      // pre-approved; their revoke must also delete the credential, so it routes
-      // to the service-account endpoint rather than the grant-only revoke.
-      const buttons = g.isServiceAccount
-        ? (g.status === 'active'
-            ? '<button class="btn btn-ghost" data-action="revokeServiceAccount" data-id="' + cidEsc + '">Revoke</button>'
-            : '')
-        : g.status === 'pending'
-        ? '<button class="btn btn-primary" data-action="approveGrant" data-id="' + cidEsc + '" data-preset="read_only">Approve read-only</button>' +
-          '<button class="btn btn-primary" data-action="approveGrant" data-id="' + cidEsc + '" data-preset="supervised">Approve supervised</button>' +
-          '<button class="btn btn-ghost"   data-action="openGrantModal" data-id="' + cidEsc + '" data-name="' + nameEsc + '" data-grant="null">Customize…</button>' +
-          '<button class="btn btn-ghost"   data-action="denyGrant" data-id="' + cidEsc + '">Deny</button>'
-        : g.status === 'active'
-        ? '<button class="btn btn-ghost"   data-action="openGrantModal" data-id="' + cidEsc + '" data-name="' + nameEsc + '" data-grant="' + grantJson + '">Extend / modify…</button>' +
-          '<button class="btn btn-ghost"   data-action="revokeGrant" data-id="' + cidEsc + '">Revoke</button>'
-        : '';
-      const saTag = g.isServiceAccount ? ' <span style="color:#888;font-size:11px">· 🔑 service account</span>' : '';
-      return (
-        '<div class="card" style="padding:12px;border:1px solid #333;border-radius:8px">' +
-          '<div style="display:flex;justify-content:space-between;align-items:start;gap:12px">' +
-            '<div>' +
-              '<div style="font-weight:600">' + esc(g.clientName) + ' <span style="color:#888;font-size:12px">(' + esc(g.clientId) + ')</span>' + origin + saTag + '</div>' +
-              '<div style="font-size:12px;color:#888;margin-top:4px">' +
-                badge + ' · preset ' + esc(g.preset) + ' · ' + esc(expiry) + ' · ' + g.totalCalls + ' calls · last ' + esc(lastCall) +
-              '</div>' +
-              (g.status === 'pending' && (registered || fromIp)
-                ? '<div style="font-size:12px;color:#888;margin-top:2px">registered ' + esc(registered) + fromIp + '</div>'
-                : '') +
-              (mcpClient ? '<div style="font-size:12px;color:#888;margin-top:2px">' + mcpClient + '</div>' : '') +
-              (g.note ? '<div style="font-size:12px;color:#aaa;margin-top:4px;font-style:italic">' + esc(g.note) + '</div>' : '') +
-            '</div>' +
-            '<div style="display:flex;gap:6px;flex-wrap:wrap">' + buttons + '</div>' +
-          '</div>' +
-        '</div>'
-      );
+      const pending = g.status === 'pending';
+      const local = g.transport === 'stdio' || g.clientId.startsWith('stdio:');
+      const kind = g.isServiceAccount ? 'Service account' : local ? 'Local client' : 'Remote client';
+      const id = escHtml(g.clientId);
+      const when = value => new Date(value).toLocaleString();
+      const client = g.mcpClientName ? g.mcpClientName + (g.mcpClientVersion ? ' v' + g.mcpClientVersion : '') : '';
+      const origin = [kind, client, g.registeredFromIp, g.lastConnectedAt && 'Connected ' + when(g.lastConnectedAt)].filter(Boolean);
+      const usage = pending ? 'Registered ' + when(g.createdAt) :
+        [g.totalCalls + ' calls', g.lastCallAt ? 'Last used ' + when(g.lastCallAt) : 'Never used',
+         g.conditions?.expiresAt ? 'Expiry ' + when(g.conditions.expiresAt) : 'No expiry'].join(' · ');
+      const note = (g.isServiceAccount && g.note === 'service account (client_credentials)') ? '' : g.note;
+      const action = (label, handler, primary = false) =>
+        '<button class="btn ' + (primary ? 'btn-primary' : 'btn-ghost') + '" data-action="' + handler + '" data-id="' + id + '">' + label + '</button>';
+      const buttons = pending ? action('Review permissions', 'openGrantModal', true) + action('Deny', 'denyGrant') :
+        g.status === 'revoked' ? '' :
+        action(g.status === 'expired' ? 'Renew access' : 'Edit permissions', 'openGrantModal') +
+        action('Revoke', g.isServiceAccount ? 'revokeServiceAccount' : 'revokeGrant');
+      const summary = pending || g.status === 'revoked' ? '' : grantLabels[g.preset] + ' · ' +
+        grantToolSummary(grantModalState(g, grantAliases), agentDefaults);
+      return '<div class="ag-row"><div class="ag-info"><h3>' + escHtml(g.clientName) + '</h3>' +
+        '<div>' + escHtml(origin.join(' · ')) + '</div>' +
+        (summary ? '<div class="ag-policy">' + escHtml(summary) + '</div>' : '') +
+        '<div>' + escHtml(usage) + '</div><code>' + id + '</code>' +
+        (note ? '<div>' + escHtml(note) + '</div>' : '') +
+        '</div><div class="ag-actions">' + buttons + '</div></div>';
     }).join('');
   }
 
@@ -829,16 +711,6 @@ ${buildStyles(cspNonce)}
         '<td style="padding:5px;border-bottom:1px solid #222;text-align:right">' + esc(r.durMs) + '</td>' +
       '</tr>';
     }).join('');
-  }
-
-  async function approveGrant(clientId, preset) {
-    const r = await fetch('/api/agents/' + encodeURIComponent(clientId) + '/approve', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF },
-      body: JSON.stringify({ preset })
-    });
-    if (!r.ok) { toast('Approve failed: ' + (await r.text()), 'err'); return; }
-    refreshAgents();
   }
 
   function denyGrant(clientId) {
@@ -900,50 +772,18 @@ ${buildStyles(cspNonce)}
     }
   }
 
-  function openServiceAccountModal() {
-    const m = document.getElementById('sa-modal');
-    if (!m) return;
-    // Reset to the form view (hide any previously-revealed secret).
-    _saTemplates = [];
-    document.getElementById('sa-form').style.display = '';
-    document.getElementById('sa-secret').style.display = 'none';
-    document.getElementById('sa-name').value = '';
-    document.getElementById('sa-preset').value = 'read_only';
-    document.getElementById('sa-expires').value = '';
-    document.getElementById('sa-folders').value = '';
-    m.style.display = 'flex';
-  }
-
   function closeServiceAccountModal() {
     _saTemplates = [];
-    const m = document.getElementById('sa-modal');
-    if (m) m.style.display = 'none';
-    refreshAgents();
+    for (const id of ['sa-out-id','sa-out-secret','sa-out-bearer','sa-out-env','sa-out-snippet']) {
+      document.getElementById(id).textContent = '';
+    }
+    document.getElementById('sa-modal').close();
   }
 
-  async function submitServiceAccountModal() {
-    const name = document.getElementById('sa-name').value.trim();
-    if (!name) { toast('Name is required.', 'err'); return; }
-    const preset = document.getElementById('sa-preset').value;
-    const expires = document.getElementById('sa-expires').value.trim();
-    const folders = document.getElementById('sa-folders').value.trim();
-    const conditions = {};
-    if (expires) {
-      const t = Date.parse(expires);
-      if (isNaN(t)) { toast('Expires must be an ISO-8601 timestamp.', 'err'); return; }
-      conditions.expiresAt = new Date(t).toISOString();
-    }
-    if (folders) conditions.folderAllowlist = folders.split(',').map(s => s.trim()).filter(Boolean);
-    const r = await fetch('/api/agents/service-account', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF },
-      body: JSON.stringify({ name, preset, conditions })
-    });
-    if (!r.ok) { toast('Create failed: ' + (await r.text()), 'err'); return; }
-    const body = await r.json();
-    // Reveal the secret ONCE — the server never returns it again.
-    document.getElementById('sa-form').style.display = 'none';
-    document.getElementById('sa-secret').style.display = '';
+  function revealServiceAccount(body) {
+    const modal = document.getElementById('sa-modal');
+    modal.oncancel = event => { event.preventDefault(); closeServiceAccountModal(); };
+    modal.showModal();
     document.getElementById('sa-out-id').textContent = body.clientId;
     document.getElementById('sa-out-secret').textContent = body.clientSecret;
     const bearerEl = document.getElementById('sa-out-bearer');
@@ -1007,7 +847,7 @@ ${buildStyles(cspNonce)}
     try {
       agentEventSource = new EventSource('/api/notifications');
       agentEventSource.onerror = () => { /* swallow — browser auto-reconnects */ };
-      const refresh = () => { updatePendingBadge(); if (document.getElementById('agents').classList.contains('active')) refreshAgents(); };
+      const refresh = () => document.getElementById('agents').classList.contains('active') ? refreshAgents() : updatePendingBadge();
       for (const kind of ['grant-created','grant-approved','grant-denied','grant-revoked','grant-expired']) {
         agentEventSource.addEventListener(kind, refresh);
       }
@@ -1042,8 +882,7 @@ ${buildStyles(cspNonce)}
         i < n ? '✓' : String(i + 1);
     }
     // Progress fill
-    const pct = n === 0 ? 0 : Math.round((n / (STEP_COUNT - 1)) * 100);
-    document.getElementById('wiz-progress-fill').style.width = pct + '%';
+    document.getElementById('wiz-progress-fill').style.transform = 'scaleX(' + n / (STEP_COUNT - 1) + ')';
     // Focus first focusable element
     const panel = document.getElementById('wpanel-' + n);
     if (panel) {
@@ -1274,45 +1113,57 @@ ${buildStyles(cspNonce)}
   }
 
   // ── Step 6: Done ──────────────────────────────────────────────────────────
-  async function wizBuildSnippet() {
-    // Reset state
-    document.getElementById('write-result').style.display = 'none';
-    document.getElementById('restart-result').style.display = 'none';
-    document.getElementById('copy-result').style.display = 'none';
-    document.getElementById('done-complete').style.display = 'none';
-    document.getElementById('done-write-section').style.display = '';
-    document.getElementById('claude-write-row').style.display = 'none';
-    document.getElementById('restart-row').style.display = 'none';
-    const writeBtn = document.getElementById('btn-write-claude');
-    if (writeBtn) { writeBtn.disabled = false; writeBtn.textContent = 'Write to Claude Desktop →'; }
+  let wizTransport = 'stdio';
+  const installers = ${JSON.stringify(LOCAL_CLIENT_INSTALLERS)};
 
-    wizRenderSnippet();
-
-    // Detect Claude Desktop
-    try {
-      const r = await fetch('/api/claude-desktop-status');
-      const data = await r.json();
-      if (data.found) {
-        document.getElementById('claude-write-row').style.display = '';
-        document.getElementById('restart-row').style.display = '';
-      }
-    } catch { /* ignore — Claude Desktop section stays hidden */ }
+  function clientEntry(transport) {
+    if (transport === 'stdio') {
+      return { type: 'stdio', command: 'node', args: [__distIndexPath || '/path/to/mailpouch/dist/index.js'],
+        env: { MAILPOUCH_FORCE_STDIO: '1' } };
+    }
+    const cn = cfg?.connection || {};
+    const scheme = cn.remoteTlsCertPath && cn.remoteTlsKeyPath ? 'https' : 'http';
+    const raw = cn.remoteHost || '127.0.0.1';
+    const host = raw === '0.0.0.0' || raw === '::' ? '127.0.0.1' : raw;
+    const address = host.includes(':') && !host.startsWith('[') ? '[' + host + ']' : host;
+    return { type:'http', url:scheme + '://' + address + ':' + (cn.remotePort || 8788) + (cn.remotePath || '/mcp') };
   }
 
-  let wizTransport = 'stdio';
+  function selectInstaller(group) {
+    document.getElementById(group + '-install').disabled = !get(group + '-installer');
+    document.getElementById(group + '-restart').style.display = 'none';
+    document.getElementById(group + '-result').textContent = '';
+  }
 
-  function wizRenderSnippet() {
+  async function installClient(group, restart) {
+    const target = installers.find(app => app.id === get(group + '-installer'));
+    if (!target || (restart && !target.restart)) return;
+    const result = document.getElementById(group + '-result');
+    const button = document.getElementById(group + (restart ? '-restart' : '-install'));
+    const transport = group === 'wiz' ? wizTransport : clientTransport;
+    button.disabled = true;
+    try {
+      const r = await fetch('/api/' + (restart ? 'restart-' : 'write-') + target.id, {
+        method:'POST', headers:{'Content-Type':'application/json', 'X-CSRF-Token':CSRF},
+        body:JSON.stringify({transport}),
+      });
+      const data = await r.json();
+      if (!r.ok || !data.ok) throw new Error(data.error || 'Could not update the app.');
+      if (get(group + '-installer') !== target.id) return;
+      result.textContent = restart ? 'Restart requested.' :
+        'Saved the ' + data.transport + ' configuration to ' + data.configPath + '. ' + (data.warning || 'Reload the app to connect.');
+      if (!restart && target.restart) document.getElementById(group + '-restart').style.display = 'inline-flex';
+    } catch (err) {
+      result.textContent = err.message;
+    } finally {
+      button.disabled = !get(group + '-installer');
+    }
+  }
+
+  function wizBuildSnippet() {
     const pre = document.getElementById('done-snippet');
-    if (!pre) return;
-    const snippet = wizTransport === 'http'
-      ? { mcpServers: { mailpouch: { type: 'http', url: 'http://127.0.0.1:8788/mcp' } } }
-      : { mcpServers: { mailpouch: {
-          type: 'stdio',
-          command: 'node',
-          args: [__distIndexPath || '/path/to/mailpouch/dist/index.js'],
-          env: { MAILPOUCH_FORCE_STDIO: '1' },
-        } } };
-    pre.textContent = JSON.stringify(snippet, null, 2);
+    pre.textContent = JSON.stringify({mcpServers:{mailpouch:clientEntry(wizTransport)}}, null, 2);
+    selectInstaller('wiz');
   }
 
   function wizSetTransport(el) {
@@ -1321,103 +1172,15 @@ ${buildStyles(cspNonce)}
       wizTransport = 'http';
       const httpRadio = document.querySelector('input[name="wiz-cc-transport"][value="http"]');
       if (httpRadio) httpRadio.checked = true;
-      wizRenderSnippet();
+      wizBuildSnippet();
       return;
     }
     if (el && el.value) { wizTransport = el.value; el.checked = true; }
-    wizRenderSnippet();
-  }
-
-  async function wizWriteClaudeCode() {
-    const resultEl = document.getElementById('wiz-cc-result');
-    if (resultEl) { resultEl.style.display = 'block'; resultEl.innerHTML = '<div class="hint" style="margin-top:6px">Writing…</div>'; }
-    try {
-      const r = await fetch('/api/write-claude-code', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF },
-        body: JSON.stringify({ transport: wizTransport })
-      });
-      const data = await r.json();
-      if (!resultEl) return;
-      if (data.ok) {
-        resultEl.innerHTML = '<div class="hint" style="color:var(--success);margin-top:6px">✓ Wrote ' + escHtml(wizTransport) + ' entry to <code>' + escHtml(data.configPath) + '</code>'
-          + (data.warning ? '<br><span style="color:var(--warn,#f59e0b)">' + escHtml(data.warning) + '</span>' : '') + '</div>';
-      } else {
-        resultEl.innerHTML = '<div class="hint" style="color:var(--danger);margin-top:6px">✗ ' + escHtml(data.error || 'Failed') + '</div>';
-      }
-    } catch (e) {
-      if (resultEl) resultEl.innerHTML = '<div class="hint" style="color:var(--danger);margin-top:6px">✗ Network error</div>';
-    }
+    wizBuildSnippet();
   }
 
   function wizCopySnippet() {
-    const text = document.getElementById('done-snippet').textContent;
-    const resultEl = document.getElementById('copy-result');
-    navigator.clipboard.writeText(text).then(() => {
-      resultEl.style.display = 'block';
-      resultEl.innerHTML = '<div class="hint" style="color:var(--success);margin-top:6px">✓ Copied to clipboard</div>';
-      setTimeout(() => { resultEl.style.display = 'none'; }, 2500);
-    });
-  }
-
-  async function wizWriteClaudeDesktop() {
-    const btn = document.getElementById('btn-write-claude');
-    const resultEl = document.getElementById('write-result');
-    btn.disabled = true;
-    btn.innerHTML = '<span class="spinner"></span> Writing…';
-    resultEl.style.display = 'none';
-    try {
-      const r = await fetch('/api/write-claude-desktop', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF },
-        body: JSON.stringify({})
-      });
-      const data = await r.json();
-      if (data.ok) {
-        btn.textContent = '✓ Written';
-        btn.className = 'btn btn-success';
-        resultEl.style.display = 'block';
-        resultEl.innerHTML = '<div class="hint" style="color:var(--success);margin-top:8px">✓ Saved to <code>' + escHtml(data.configPath) + '</code></div>';
-      } else {
-        btn.disabled = false;
-        btn.textContent = 'Write to Claude Desktop →';
-        resultEl.style.display = 'block';
-        resultEl.innerHTML = '<div class="hint" style="color:var(--danger);margin-top:8px">✗ ' + escHtml(data.error || 'Failed') + '</div>';
-      }
-    } catch(e) {
-      btn.disabled = false;
-      btn.textContent = 'Write to Claude Desktop →';
-      resultEl.style.display = 'block';
-      resultEl.innerHTML = '<div class="hint" style="color:var(--danger);margin-top:8px">✗ Network error</div>';
-    }
-  }
-
-  async function wizRestartClaude() {
-    const btn = document.getElementById('btn-restart-claude');
-    const resultEl = document.getElementById('restart-result');
-    btn.disabled = true;
-    btn.innerHTML = '<span class="spinner"></span> Restarting…';
-    try {
-      await fetch('/api/restart-claude-desktop', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF },
-        body: JSON.stringify({})
-      });
-      document.getElementById('done-write-section').style.display = 'none';
-      document.getElementById('done-complete').style.display = 'flex';
-    } catch(e) {
-      btn.disabled = false;
-      btn.textContent = 'Restart Claude Desktop';
-      resultEl.style.display = 'block';
-      resultEl.innerHTML = '<div class="hint" style="color:var(--danger);margin-top:8px">✗ Could not restart automatically — please restart Claude Desktop manually.</div>';
-    }
-  }
-
-  function wizSkipRestart() {
-    document.getElementById('done-write-section').style.display = 'none';
-    document.getElementById('done-complete').style.display = 'flex';
-    document.getElementById('done-complete').querySelector('strong').textContent = 'Done!';
-    document.getElementById('done-complete').querySelector('strong').nextSibling.textContent = ' Restart Claude Desktop when you\\'re ready — Proton Mail tools will be available after it loads.';
+    copyConfig('done-snippet');
   }
 
   // ── Connect-a-client (Setup tab) ──────────────────────────────────────────
@@ -1447,10 +1210,8 @@ ${buildStyles(cspNonce)}
   function ccBuildSnippet() {
     const pre = document.getElementById('cc-snippet');
     if (!pre) return;
-    const snippet = clientTransport === 'http'
-      ? { mcpServers: { mailpouch: { type: 'http', url: 'http://127.0.0.1:8788/mcp' } } }
-      : { mcpServers: { mailpouch: { type: 'stdio', command: 'mailpouch', env: { MAILPOUCH_FORCE_STDIO: '1' } } } };
-    pre.textContent = JSON.stringify(snippet, null, 2);
+    pre.textContent = JSON.stringify({mcpServers:{mailpouch:clientEntry(clientTransport)}}, null, 2);
+    selectInstaller('cc');
   }
 
   function setClientTransport(el) {
@@ -1460,59 +1221,19 @@ ${buildStyles(cspNonce)}
     ccBuildSnippet();
   }
 
-  async function writeClaudeCode() {
-    const resultEl = document.getElementById('cc-result');
-    if (resultEl) resultEl.textContent = 'Writing…';
-    try {
-      const r = await fetch('/api/write-claude-code', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF },
-        body: JSON.stringify({ transport: clientTransport })
-      });
-      const data = await r.json();
-      if (data.ok) {
-        if (resultEl) resultEl.innerHTML = '✓ Wrote ' + escHtml(clientTransport) + ' entry to <code>' + escHtml(data.configPath) + '</code>'
-          + (data.warning ? ' — <span style="color:var(--warn,#f59e0b)">' + escHtml(data.warning) + '</span>' : '');
-        toast(data.warning ? data.warning : 'Wrote mailpouch to Claude Code (' + clientTransport + ').', data.warning ? 'err' : 'ok');
-      } else {
-        if (resultEl) resultEl.textContent = '✗ ' + (data.error || 'Failed');
-        toast(data.error || 'Write failed', 'err');
-      }
-    } catch (e) {
-      if (resultEl) resultEl.textContent = '✗ Network error';
-      toast('Network error', 'err');
-    }
-  }
-
-  async function writeClaudeDesktopFromSetup() {
-    const resultEl = document.getElementById('cc-result');
-    if (resultEl) resultEl.textContent = 'Writing…';
-    try {
-      const r = await fetch('/api/write-claude-desktop', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF },
-        body: '{}'
-      });
-      const data = await r.json();
-      if (data.ok) {
-        if (resultEl) resultEl.innerHTML = '✓ Wrote to <code>' + escHtml(data.configPath) + '</code>';
-        toast('Wrote mailpouch to Claude Desktop.', 'ok');
-      } else {
-        if (resultEl) resultEl.textContent = '✗ ' + (data.error || 'Failed');
-        toast(data.error || 'Write failed', 'err');
-      }
-    } catch (e) {
-      if (resultEl) resultEl.textContent = '✗ Network error';
-      toast('Network error', 'err');
-    }
-  }
-
   function copyClientSnippet() {
-    const pre = document.getElementById('cc-snippet');
+    copyConfig('cc-snippet');
+  }
+
+  async function copyConfig(id) {
+    const pre = document.getElementById(id);
     if (!pre) return;
-    navigator.clipboard.writeText(pre.textContent || '')
-      .then(() => toast('Snippet copied.', 'ok'))
-      .catch(() => toast('Copy failed — select the text manually.', 'err'));
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      toast('Configuration copied.', 'ok');
+    } catch {
+      toast('Select the configuration text and copy it manually.', 'err');
+    }
   }
 
   // ── Shutdown server ───────────────────────────────────────────────────────
@@ -1537,8 +1258,18 @@ ${buildStyles(cspNonce)}
 
   // ══ SETTINGS TAB LOGIC ════════════════════════════════════════════════════
 
+  function syncIntegrationPanel(c) {
+    const panel = document.getElementById('optional-integrations');
+    const tier = c.effectiveToolTier || c.toolTier || 'complete';
+    if (panel && panel.dataset.tier !== tier) {
+      panel.dataset.tier = tier;
+      panel.open = tier !== 'core';
+    }
+  }
+
   function populateSetup(c) {
     if (!c) return;
+    syncIntegrationPanel(c);
     const cn = c.connection || {};
     set('username',    cn.username || '');
     set('smtp-host',   cn.smtpHost || 'localhost');
@@ -1866,17 +1597,20 @@ ${buildStyles(cspNonce)}
     for (const [catKey, cat] of Object.entries(CATEGORIES)) {
       const el = document.createElement('div');
       el.className = 'category';
+      el.dataset.category = catKey;
       el.innerHTML =
-        '<div class="category-header" data-action="toggleCategory">' +
-          '<span class="caret">▶</span>' +
-          '<div class="category-info">' +
-            '<div class="name">' + escHtml(cat.label) + '</div>' +
-            '<div class="desc">' + escHtml(cat.description) + '</div>' +
-          '</div>' +
-          '<span class="risk-badge risk-' + escHtml(cat.risk) + '">' + escHtml(cat.risk) + '</span>' +
+        '<div class="category-head">' +
+          '<button type="button" class="category-header" data-action="toggleCategory" aria-expanded="false" aria-controls="body-' + escHtml(catKey) + '">' +
+            '<span class="caret" aria-hidden="true">▶</span>' +
+            '<span class="category-info">' +
+              '<span class="name">' + escHtml(cat.label) + '</span>' +
+              '<span class="desc">' + escHtml(cat.description) + '</span>' +
+            '</span>' +
+            '<span class="risk-badge risk-' + escHtml(cat.risk) + '">' + escHtml(cat.risk) + '</span>' +
+          '</button>' +
           '<label class="toggle-wrap">' +
             '<span class="toggle"><input type="checkbox" id="cat-' + escHtml(catKey) + '" ' +
-              'data-change="toggleCategoryAll" data-cat="' + escHtml(catKey) + '"><span class="slider"></span></span>' +
+              'aria-label="Enable all visible tools in ' + escHtml(cat.label) + '" data-change="toggleCategoryAll" data-cat="' + escHtml(catKey) + '"><span class="slider"></span></span>' +
             '<span style="font-size:12px;color:var(--muted)">All</span>' +
           '</label>' +
         '</div>' +
@@ -1889,7 +1623,7 @@ ${buildStyles(cspNonce)}
 
   function toolRow(tool) {
     const label = tool.replace(/_/g,'  ').replace(/\\b\\w/g, c => c.toUpperCase());
-    return '<div class="tool-row">' +
+    return '<div class="tool-row" data-tool="' + escHtml(tool) + '">' +
       '<span class="tool-name">' + escHtml(tool) + '</span>' +
       '<span style="font-size:12px;color:var(--muted);flex:1">' + escHtml(label) + '</span>' +
       '<div class="rate-wrap">' +
@@ -1905,13 +1639,83 @@ ${buildStyles(cspNonce)}
       '</div>' +
       '<label class="toggle-wrap">' +
         '<span class="toggle"><input type="checkbox" id="tool-' + escHtml(tool) + '" ' +
-          'data-change="onToolToggle" data-tool="' + escHtml(tool) + '"><span class="slider"></span></span>' +
+          'aria-label="Enable ' + escHtml(tool) + '" data-change="onToolToggle" data-tool="' + escHtml(tool) + '"><span class="slider"></span></span>' +
       '</label>' +
     '</div>';
   }
 
+  function selectedTier() {
+    return document.querySelector('input[name="toolTier"]:checked')?.value || 'complete';
+  }
+
+  function previewTier() {
+    const tier = selectedTier();
+    const tools = TIER_TOOLS[tier];
+    const basic = {
+      drafts: 'Save a draft', folders: 'List folders', actions: 'Mark messages as read or unread and add stars',
+      system: 'Check the connection and server version or sync mail',
+    };
+    for (const group of document.querySelectorAll('#categories [data-category]')) {
+      const key = group.dataset.category;
+      const cat = CATEGORIES[key];
+      const description = tier === 'core' && basic[key] ||
+        (key === 'folders' && tier === 'extended' && 'List, create, sync and rename folders') || cat.description;
+      const title = tier === 'core' && ({ drafts:'Drafts', folders:'Folders' })[key];
+      group.querySelector('.name').textContent = title || cat.label;
+      group.querySelector('.desc').textContent = description;
+      for (const row of group.querySelectorAll('.tool-row')) row.hidden = !tools.includes(row.dataset.tool);
+      group.hidden = !cat.tools.some(tool => tools.includes(tool));
+      document.getElementById('cat-' + key).setAttribute('aria-label', 'Enable all visible tools in ' + (title || cat.label));
+      updateCategoryToggle(key);
+    }
+    const summary = {
+      core: 'Basic email. Read, search, send, save drafts, mark messages and check the connection.',
+      extended: 'Adds archiving, bulk actions, scheduling, analytics, advanced search, SimpleLogin and Proton Pass. Deletion and server controls stay off.',
+      complete: 'Adds deletion, moves to Trash, and Bridge and server controls.',
+    };
+    const changed = tier !== (cfg?.toolTier || 'complete');
+    document.getElementById('tier-description').textContent = summary[tier] + ' Up to ' + tools.length + ' tools.';
+    document.getElementById('tier-save').disabled = !changed;
+    const override = cfg?.toolTierOverride;
+    document.getElementById('tier-feedback').textContent = (changed ? 'Preview only. Save to apply this tier.' : 'Saved tier · ' + TIER_NAMES[tier]) +
+      (override ? ' The MAILPOUCH_TIER launch setting forces ' + TIER_NAMES[override] + ' for this process.' : '');
+  }
+
+  async function saveTier() {
+    const save = document.getElementById('tier-save');
+    const feedback = document.getElementById('tier-feedback');
+    const tier = selectedTier();
+    save.disabled = true;
+    try {
+      const response = await fetch('/api/config', {
+        method:'POST', headers:{'Content-Type':'application/json','X-CSRF-Token':CSRF},
+        body:JSON.stringify({ toolTier:tier, configResetGeneration: cfg?.configResetGeneration ?? 0 }),
+      });
+      if (!response.ok) throw new Error((await response.json()).error || 'Could not save the tier.');
+      const check = await fetch('/api/config');
+      const saved = await check.json();
+      if (!check.ok || saved.toolTier !== tier) throw new Error('Could not verify the saved tier. Refresh settings and retry.');
+      // Leave any unsaved permission edits intact.
+      cfg.toolTier = tier;
+      cfg.toolTierOverride = saved.toolTierOverride;
+      cfg.effectiveToolTier = saved.effectiveToolTier;
+      syncIntegrationPanel(cfg);
+      previewTier();
+      if (!saved.toolTierOverride && selectedTier() === tier) {
+        feedback.textContent = TIER_NAMES[tier] + ' saved. Refresh tools in your AI client if it keeps a cached list.';
+      }
+    } catch (err) {
+      save.disabled = false;
+      feedback.textContent = err.message;
+    }
+  }
+
   function populatePermissions(c) {
     if (!c) return;
+    for (const input of document.querySelectorAll('input[name="toolTier"]')) {
+      input.checked = input.value === (c.toolTier || 'complete');
+    }
+    previewTier();
     const perms = c.permissions || {};
     const tools = perms.tools || {};
     document.querySelectorAll('.preset-btn').forEach(b => {
@@ -1945,29 +1749,35 @@ ${buildStyles(cspNonce)}
   }
 
   function toggleCategoryAll(catKey, checked) {
-    const cat = CATEGORIES[catKey];
-    for (const tool of cat.tools) {
-      const el = document.getElementById('tool-' + tool);
-      if (el) { el.checked = checked; toolEnabled[tool] = checked; }
-      const re = document.getElementById('rate-' + tool);
-      if (re) re.disabled = !checked;
+    for (const tool of visibleCategoryTools(catKey)) {
+      document.getElementById('tool-' + tool).checked = checked;
+      toolEnabled[tool] = checked;
+      document.getElementById('rate-' + tool).disabled = !checked;
+      document.getElementById('rate-window-' + tool).disabled = !checked;
     }
+    updateCategoryToggle(catKey);
     markCustomPreset();
   }
 
   function toggleCategory(header) {
-    header.classList.toggle('open');
-    header.nextElementSibling.classList.toggle('open');
+    const open = header.classList.toggle('open');
+    header.setAttribute('aria-expanded', String(open));
+    document.getElementById(header.getAttribute('aria-controls')).classList.toggle('open', open);
+  }
+
+  function visibleCategoryTools(catKey) {
+    const tools = TIER_TOOLS[selectedTier()];
+    return CATEGORIES[catKey].tools.filter(tool => tools.includes(tool));
   }
 
   function updateCategoryToggle(catKey) {
-    const cat = CATEGORIES[catKey];
-    const allEnabled = cat.tools.every(t => {
-      const el = document.getElementById('tool-' + t);
-      return el ? el.checked : true;
-    });
+    const visible = visibleCategoryTools(catKey);
+    const enabled = visible.filter(tool => document.getElementById('tool-' + tool)?.checked);
     const catEl = document.getElementById('cat-' + catKey);
-    if (catEl) catEl.checked = allEnabled;
+    if (catEl) {
+      catEl.checked = enabled.length > 0 && enabled.length === visible.length;
+      catEl.indeterminate = enabled.length > 0 && enabled.length < visible.length;
+    }
   }
 
   function captureToolState() {
@@ -2038,7 +1848,11 @@ ${buildStyles(cspNonce)}
       const rateVal  = rateEl && rateEl.value.trim() !== '' ? parseInt(rateEl.value, 10) : null;
       const rateLimit = rateVal && rateVal > 0 ? rateVal : null;
       const rateLimitWindow = winEl ? winEl.value : 'hour';
-      tools[tool] = { enabled, rateLimit, ...(rateLimit ? { rateLimitWindow } : {}) };
+      const saved = cfg.permissions.tools[tool];
+      if (!saved || saved.enabled !== enabled || saved.rateLimit !== rateLimit ||
+        (rateLimit && (saved.rateLimitWindow || 'hour') !== rateLimitWindow)) {
+        tools[tool] = { enabled, rateLimit, ...(rateLimit ? { rateLimitWindow } : {}) };
+      }
     }
     let preset = 'custom';
     document.querySelectorAll('.preset-btn').forEach(b => {
@@ -2049,10 +1863,11 @@ ${buildStyles(cspNonce)}
       headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF },
       body: JSON.stringify({
         configResetGeneration: cfg?.configResetGeneration ?? 0,
-        permissions: { preset, tools },
+        ...(selectedTier() !== (cfg.toolTier || 'complete') ? { toolTier:selectedTier() } : {}),
+        ...(Object.keys(tools).length || preset !== cfg.permissions.preset ? { permissions:{ preset, tools } } : {}),
       }),
     });
-    if (r.ok) { toast('Permissions saved. Changes take effect within 15 s.', 'ok'); await refresh(); }
+    if (r.ok) { toast('Permissions saved. Refresh tools in clients that cache the list.', 'ok'); await refresh(); }
     else       { toast('Save failed.', 'err'); }
   }
 
@@ -2063,9 +1878,11 @@ ${buildStyles(cspNonce)}
     const tools = perms.tools || {};
     document.getElementById('info-config-exists').textContent = 'Yes';
     document.getElementById('info-preset').textContent = perms.preset || '—';
-    const disabled = ALL_TOOLS.filter(t => tools[t] && !tools[t].enabled);
+    const tier = c.effectiveToolTier || c.toolTier || 'complete';
+    document.getElementById('info-tier').textContent = TIER_NAMES[tier] + (c.toolTierOverride ? ' (MAILPOUCH_TIER)' : '');
+    const disabled = TIER_TOOLS[tier].filter(t => tools[t] && !tools[t].enabled);
     document.getElementById('info-disabled').textContent = disabled.length ? disabled.join(', ') : 'None';
-    const limited = ALL_TOOLS.filter(t => tools[t] && tools[t].rateLimit != null);
+    const limited = TIER_TOOLS[tier].filter(t => tools[t]?.enabled && tools[t].rateLimit != null);
     document.getElementById('info-rate-limited').textContent =
       limited.length ? limited.map(t => {
         const w = tools[t].rateLimitWindow || 'hour';
@@ -2076,22 +1893,16 @@ ${buildStyles(cspNonce)}
     if (credStorageEl) {
       credStorageEl.textContent = c.credentialStorage === 'keychain' ? 'OS keychain' : c.credentialStorage === 'encrypted-file' ? 'Encrypted file' : 'Config file (plaintext)';
     }
-    buildClaudeSnippet(c.connection || {});
+    buildClientSnippet(c.connection || {});
   }
 
-  function buildClaudeSnippet(cn) {
-    const snippet = {
-      'mailpouch': {
-        command: 'node',
-        args: [__distIndexPath || '/path/to/mailpouch/dist/index.js'],
-      },
-    };
-    document.getElementById('claude-snippet').textContent = JSON.stringify(snippet, null, 2);
+  function buildClientSnippet(cn) {
+    const entry = clientEntry(cn.remoteMode ? 'http' : 'stdio');
+    document.getElementById('client-snippet').textContent = JSON.stringify({mailpouch:entry}, null, 2);
   }
 
   function copySnippet() {
-    const text = document.getElementById('claude-snippet').textContent;
-    navigator.clipboard.writeText(text).then(() => toast('Copied to clipboard.', 'ok'));
+    copyConfig('client-snippet');
   }
 
   // ══ UPDATES ═══════════════════════════════════════════════════════════════
@@ -2447,11 +2258,15 @@ ${buildStyles(cspNonce)}
     banner.style.display = '';
     cards.innerHTML = list.map(e => {
       const newTools = e.newTools || [];
+      const scope = e.requestedByClientId && e.requestedByClientId !== 'stdio'
+        ? 'Only for ' + (e.requestedByClientName || 'agent') + ' (' + e.requestedByClientId + '). Existing blocks and limits stay in place.'
+        : 'Changes global permissions for every agent following defaults.';
       const toolHtml = newTools.length
         ? '<div class="tool-chips">' + newTools.map(t => '<span class="tool-chip-new">' + escHtml(t) + '</span>').join('') + '</div>'
         : '<span style="color:var(--muted);font-size:12px">Rate-limit relaxation only — no new tool types.</span>';
       const riskClass = { read_only:'safe', send_only:'moderate', supervised:'moderate', full:'high' }[e.targetPreset] || 'moderate';
       return '<div class="escalation-card-body">' +
+        '<p><strong>' + escHtml(scope) + '</strong></p>' +
         '<div class="escalation-meta">Challenge ID: <code>' + escHtml(e.id) + '</code> &nbsp;·&nbsp; ' +
         'Requested: ' + new Date(e.requestedAt).toLocaleString() + '</div>' +
         '<div class="escalation-field"><label>Agent\\'s reason</label>' +
@@ -2536,7 +2351,7 @@ ${buildStyles(cspNonce)}
       });
       const d = await r.json();
       if (r.ok) {
-        toast('Escalation approved. New preset: ' + d.preset + '. Takes effect within 15 s.', 'ok');
+        toast(d.clientId ? 'Tools approved for this agent only.' : 'Global preset changed to ' + d.preset + '.', 'ok');
         await loadEscalations(); await loadAuditLog(); await refresh();
       } else {
         toast('Error: ' + (d.error || 'Unknown error'), 'err');
@@ -2561,77 +2376,6 @@ ${buildStyles(cspNonce)}
     } catch(e) {
       toast('Network error: ' + e.message, 'err');
     }
-  }
-
-  // ── Grant modal (merged from second IIFE) ─────────────────────────────────
-  let currentClientId = null;
-  let currentGrant = null;
-
-  function openGrantModal(clientId, clientName, grant) {
-    currentClientId = clientId;
-    currentGrant = grant;
-    const state = grantModalState(grant);
-    document.getElementById('gm-title').textContent = grant ? 'Modify agent access' : 'Approve with conditions';
-    document.getElementById('gm-submit').textContent = grant ? 'Save changes' : 'Save and approve';
-    document.getElementById('gm-subtitle').textContent = clientName + ' (' + clientId + ')';
-    document.getElementById('gm-preset').value = state.preset;
-    document.getElementById('gm-folders').value = state.folders;
-    document.getElementById('gm-ip').value = state.ipPins;
-    document.getElementById('gm-note').value = state.note;
-
-    const setOverrideGroup = (id, group) => {
-      const box = document.getElementById(id);
-      box.checked = group.checked;
-      box.indeterminate = group.indeterminate;
-    };
-    setOverrideGroup('gm-deny-delete', state.denyDelete);
-    setOverrideGroup('gm-deny-send', state.denySend);
-
-    document.querySelectorAll('input[name="gm-dur"]').forEach(el => { el.checked = false; });
-    (document.querySelector('input[name="gm-dur"][value="' + state.duration + '"]') || {}).checked = true;
-    const customExpiry = document.getElementById('gm-custom-expiry');
-    customExpiry.style.display = state.customExpiry ? '' : 'none';
-    customExpiry.value = state.customExpiry;
-    document.getElementById('grant-modal-backdrop').style.display = 'block';
-  }
-
-  function closeGrantModal() {
-    document.getElementById('grant-modal-backdrop').style.display = 'none';
-    currentClientId = null;
-    currentGrant = null;
-  }
-
-  async function submitGrantModal() {
-    if (!currentClientId) return;
-    const preset = document.getElementById('gm-preset').value;
-    const dur = (document.querySelector('input[name="gm-dur"]:checked') || {}).value || 'never';
-    const readOverrideGroup = id => {
-      const box = document.getElementById(id);
-      return { checked: box.checked, indeterminate: box.indeterminate };
-    };
-    const body = buildGrantApprovalBody(currentGrant, {
-      preset,
-      duration: dur,
-      customExpiry: document.getElementById('gm-custom-expiry').value,
-      folders: document.getElementById('gm-folders').value,
-      ipPins: document.getElementById('gm-ip').value,
-      note: document.getElementById('gm-note').value,
-      denyDelete: readOverrideGroup('gm-deny-delete'),
-      denySend: readOverrideGroup('gm-deny-send'),
-    });
-    const r = await fetch('/api/agents/' + encodeURIComponent(currentClientId) + '/approve', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF },
-      body: JSON.stringify(body),
-    });
-    if (!r.ok) {
-      if (__mpReloading) return;
-      const errBody = await r.json().catch(() => null);
-      toast('Approve failed: ' + (errBody?.error || r.status), 'err');
-      return;
-    }
-    closeGrantModal();
-    refreshAgents();
   }
 
   // ── Utilities ─────────────────────────────────────────────────────────────
@@ -2692,95 +2436,12 @@ ${buildStyles(cspNonce)}
   </div>
 </div>
 
-<!-- ══ APPROVE-WITH-CONDITIONS MODAL (Agents tab) ═════════════════════════ -->
-<div id="grant-modal-backdrop" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:100">
-  <div id="grant-modal" style="max-width:520px;margin:8vh auto;background:var(--surface);border-radius:var(--radius);padding:22px;color:var(--text);font-family:system-ui,sans-serif">
-    <div id="gm-title" style="font-size:16px;font-weight:700;margin-bottom:6px">Approve with conditions</div>
-    <div style="font-size:12px;color:var(--muted);margin-bottom:16px" id="gm-subtitle"></div>
-    <div class="field" style="margin-bottom:12px">
-      <label style="font-size:12px;color:var(--text2)">Preset</label>
-      <select id="gm-preset" style="width:100%;padding:6px;margin-top:4px;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:6px">
-        <option value="read_only">read_only</option>
-        <option value="send_only">send_only</option>
-        <option value="supervised" selected>supervised</option>
-        <option value="full">full</option>
-      </select>
-    </div>
-    <div class="field" style="margin-bottom:12px">
-      <label style="font-size:12px;color:var(--text2)">Duration</label>
-      <div style="margin-top:4px;display:flex;gap:8px;flex-wrap:wrap">
-        <label><input type="radio" name="gm-dur" value="never"> never expires</label>
-        <label><input type="radio" name="gm-dur" value="1h" checked> 1 hour</label>
-        <label><input type="radio" name="gm-dur" value="24h"> 24 hours</label>
-        <label><input type="radio" name="gm-dur" value="7d"> 7 days</label>
-        <label><input type="radio" name="gm-dur" value="custom"> custom…</label>
-      </div>
-      <input type="datetime-local" id="gm-custom-expiry" style="display:none;margin-top:6px;padding:6px;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:6px">
-    </div>
-    <div class="field" style="margin-bottom:12px">
-      <label style="font-size:12px;color:var(--text2)">Folder allowlist (optional, comma-separated)</label>
-      <input type="text" id="gm-folders" placeholder="INBOX, Sent" style="width:100%;padding:6px;margin-top:4px;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:6px;box-sizing:border-box">
-    </div>
-    <div class="field" style="margin-bottom:12px">
-      <label style="font-size:12px;color:var(--text2)">IP pin (optional)</label>
-      <input type="text" id="gm-ip" placeholder="e.g. 10.0.0.23" style="width:100%;padding:6px;margin-top:4px;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:6px;box-sizing:border-box">
-    </div>
-    <div class="field" style="margin-bottom:12px">
-      <label style="font-size:12px;color:var(--text2)">Advanced</label>
-      <div style="margin-top:4px;display:flex;flex-direction:column;gap:4px">
-        <label><input type="checkbox" id="gm-deny-delete"> Disable deletion tools (delete_email / bulk_delete_emails)</label>
-        <label><input type="checkbox" id="gm-deny-send"> Disable sending (send_email / reply_to_email / forward_email)</label>
-      </div>
-    </div>
-    <div class="field" style="margin-bottom:16px">
-      <label style="font-size:12px;color:var(--text2)">Note (optional)</label>
-      <input type="text" id="gm-note" maxlength="240" style="width:100%;padding:6px;margin-top:4px;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:6px;box-sizing:border-box">
-    </div>
-    <div style="display:flex;justify-content:flex-end;gap:8px">
-      <button class="btn btn-ghost" data-action="closeGrantModal">Cancel</button>
-      <button class="btn btn-primary" id="gm-submit" data-action="submitGrantModal">Save and approve</button>
-    </div>
-  </div>
-</div>
+${agentEditorHtml()}
 
-<div id="sa-modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:100;align-items:flex-start;justify-content:center;overflow:auto">
-  <div style="max-width:600px;width:94%;margin:6vh auto;background:var(--surface);border-radius:var(--radius);padding:22px;color:var(--text);font-family:system-ui,sans-serif">
-    <div style="font-size:16px;font-weight:700;margin-bottom:6px">Create service account</div>
-    <div style="font-size:12px;color:var(--muted);margin-bottom:16px">
-      Dedicated, revocable credential with zero repeated approval popups. Works directly as an
-      <code>Authorization: Bearer</code> header in Antigravity, Codex, Grok, OpenCode, Hermes, Pi,
-      Claude Code, Cursor, Windsurf, VS Code, and Gemini CLI — or via OAuth
-      <code>client_credentials</code> for scripts/cron.
-    </div>
-    <div id="sa-form">
-      <div class="field" style="margin-bottom:12px">
-        <label style="font-size:12px;color:var(--text2)">Name</label>
-        <input type="text" id="sa-name" placeholder="e.g. antigravity-local" maxlength="100" style="width:100%;padding:6px;margin-top:4px;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:6px;box-sizing:border-box">
-      </div>
-      <div class="field" style="margin-bottom:12px">
-        <label style="font-size:12px;color:var(--text2)">Preset</label>
-        <select id="sa-preset" style="width:100%;padding:6px;margin-top:4px;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:6px">
-          <option value="read_only" selected>read_only</option>
-          <option value="send_only">send_only</option>
-          <option value="supervised">supervised</option>
-          <option value="full">full</option>
-        </select>
-      </div>
-      <div class="field" style="margin-bottom:12px">
-        <label style="font-size:12px;color:var(--text2)">Expires (optional, ISO-8601)</label>
-        <input type="datetime-local" id="sa-expires" style="width:100%;padding:6px;margin-top:4px;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:6px;box-sizing:border-box">
-      </div>
-      <div class="field" style="margin-bottom:16px">
-        <label style="font-size:12px;color:var(--text2)">Folder allowlist (optional, comma-separated)</label>
-        <input type="text" id="sa-folders" placeholder="INBOX, Archive" style="width:100%;padding:6px;margin-top:4px;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:6px;box-sizing:border-box">
-      </div>
-      <div style="display:flex;justify-content:flex-end;gap:8px">
-        <button class="btn btn-ghost" data-action="closeServiceAccountModal">Cancel</button>
-        <button class="btn btn-primary" data-action="submitServiceAccountModal">Create</button>
-      </div>
-    </div>
-    <div id="sa-secret" style="display:none">
-      <div style="font-size:13px;color:#f59e0b;margin-bottom:10px">⚠ Copy the secret/token now — it is shown once and cannot be recovered.</div>
+<dialog id="sa-modal" aria-labelledby="sa-title">
+    <h2 id="sa-title">Service account created</h2>
+    <div id="sa-secret">
+      <div style="font-size:13px;color:#f59e0b;margin-bottom:10px">Save the token or client configuration now. You can only see these credentials once.</div>
       <div style="font-size:12px;color:var(--text2)">Dedicated Bearer Token (<code>Authorization: Bearer …</code>)</div>
       <div id="sa-out-bearer" style="font-family:monospace;font-size:12px;background:var(--surface2);padding:8px;border-radius:6px;margin:4px 0 8px;word-break:break-all"></div>
       <div style="margin-bottom:12px">
@@ -2810,8 +2471,7 @@ ${buildStyles(cspNonce)}
         <button class="btn btn-primary" data-action="closeServiceAccountModal">Done</button>
       </div>
     </div>
-  </div>
-</div>
+</dialog>
 </body>
 </html>`;
 }

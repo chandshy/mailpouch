@@ -42,7 +42,7 @@ export const defs: ToolDef[] = [
     name: "request_permission_escalation",
     title: "Request Permission Escalation",
     description:
-      "Request an increase in the server's active permission preset. " +
+      "Ask a human to add tools from a preset for this agent. Existing blocks and limits remain in effect. " +
       "YOU CANNOT APPROVE THIS YOURSELF — approval requires a human to open the " +
       "settings UI and click Approve. " +
       "Use check_escalation_status to poll for the result. " +
@@ -55,7 +55,7 @@ export const defs: ToolDef[] = [
         target_preset: {
           type: "string",
           enum: ["send_only", "supervised", "full"],
-          description: "The preset you are requesting. Must be higher than the current preset.",
+          description: "The preset containing the additional tools you need.",
         },
         reason: {
           type: "string",
@@ -92,7 +92,6 @@ export const defs: ToolDef[] = [
         expiresAt:     { type: "string" },
         resolvedAt:    { type: ["string", "null"] },
         resolvedBy:    { type: ["string", "null"] },
-        newTools:      { type: "array", items: { type: "string" } },
       },
     },
   },
@@ -106,7 +105,7 @@ export const defs: ToolDef[] = [
  */
 export function describeRequestEscalation(settingsPort: number): string {
   return (
-    "Request an increase in the server's active permission preset. " +
+    "Ask a human to add tools from a preset for this agent. Existing blocks and limits remain in effect. " +
     "YOU CANNOT APPROVE THIS YOURSELF — approval requires a human to open the " +
     `settings UI (http://localhost:${settingsPort}) and click Approve. ` +
     "Use check_escalation_status to poll for the result. " +
@@ -127,7 +126,8 @@ export const handlers: Record<string, EscalationHandler> = {
     }
     const validatedPreset = targetPreset as PermissionPreset;
     const currentPreset = (loadConfig() ?? defaultConfig()).permissions.preset;
-    if (!isUpgrade(currentPreset, validatedPreset)) {
+    const scoped = ctx.caller?.clientId && ctx.caller.clientId !== "stdio";
+    if (!scoped && !isUpgrade(currentPreset, validatedPreset)) {
       return {
         content: [{
           type: "text" as const,
@@ -140,14 +140,12 @@ export const handlers: Record<string, EscalationHandler> = {
     const result = requestEscalation(validatedPreset, currentPreset, reason, {
       clientId:   ctx.caller?.clientId,
       clientName: ctx.caller?.clientName,
+      scope: scoped ? "agent" : undefined,
     });
     if (!result.ok) {
       return { content: [{ type: "text" as const, text: result.error }], isError: true };
     }
     const settingsUrl = `http://localhost:${config.settingsPort ?? 8766}`;
-    const newToolList = result.newTools.length > 0
-      ? `\n\nNew tools that would be granted:\n${result.newTools.map(t => `  • ${t}`).join("\n")}`
-      : "";
     return {
       content: [{
         type: "text" as const,
@@ -156,7 +154,6 @@ export const handlers: Record<string, EscalationHandler> = {
           `Challenge ID : ${result.id}\n` +
           `Requesting   : ${currentPreset} → ${validatedPreset}\n` +
           `Expires at   : ${new Date(result.expiresAt).toLocaleString()}\n` +
-          `${newToolList}\n\n` +
           `⚠️  A HUMAN MUST NOW APPROVE THIS.\n` +
           `Please ask the user to open ${settingsUrl} in their browser.\n` +
           `They will see a pending approval card — they must read what will be granted,\n` +
@@ -169,8 +166,7 @@ export const handlers: Record<string, EscalationHandler> = {
         targetPreset:      validatedPreset,
         currentPreset,
         expiresAt:         result.expiresAt,
-        newTools:          result.newTools,
-        unthrottledTools:  result.unthrottledTools,
+        // New tool names are shown only to the human reviewing the approval.
         settingsUrl,
       },
     };
@@ -183,7 +179,7 @@ export const handlers: Record<string, EscalationHandler> = {
       throw new McpError(ErrorCode.InvalidParams, "challenge_id must be a 32-character lowercase hex string.");
     }
     const record = getEscalationStatus(challengeId);
-    if (!record) {
+    if (!record || record.requestedByClientId !== ctx.caller?.clientId) {
       return {
         content: [{ type: "text" as const, text: `No escalation found with ID '${challengeId}'.` }],
         structuredContent: { status: "not_found" },
@@ -191,7 +187,8 @@ export const handlers: Record<string, EscalationHandler> = {
     }
     const statusMsg: Record<string, string> = {
       pending:  `Pending — waiting for human approval in the settings UI. Expires at ${new Date(record.expiresAt).toLocaleString()}.`,
-      approved: `Approved ✅ The new preset '${record.targetPreset}' is now active (may take up to 15 s to propagate).`,
+      approved: record.agentApprovedAt ? "Approved. Run tools/list again to see this agent’s updated tools." :
+        `Approved ✅ The new preset '${record.targetPreset}' is now active (may take up to 15 s to propagate).`,
       denied:   `Denied ✗ The human declined the escalation request.`,
       expired:  `Expired — the 5-minute window passed without a decision. You may submit a new request.`,
     };
@@ -204,7 +201,6 @@ export const handlers: Record<string, EscalationHandler> = {
         expiresAt:    record.expiresAt,
         resolvedAt:   record.resolvedAt,
         resolvedBy:   record.resolvedBy,
-        newTools:     record.newTools,
       },
     };
   },

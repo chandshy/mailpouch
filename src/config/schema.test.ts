@@ -148,27 +148,39 @@ describe("DEFAULT_RESPONSE_LIMITS", () => {
 
 describe("Tool tiering", () => {
   describe("toolsForTier", () => {
-    it("'core' returns only reading/sending/analytics/system tools + always-available ones", () => {
+    it("'core' includes only basic email functions and the three meta-tools", () => {
       const core = toolsForTier("core");
       expect(core.has("get_emails")).toBe(true);          // reading
       expect(core.has("send_email")).toBe(true);          // sending
-      expect(core.has("get_email_stats")).toBe(true);     // analytics
+      expect(core.has("get_email_stats")).toBe(false);
+      expect(core.has("get_folders")).toBe(true);
+      expect(core.has("mark_email_read")).toBe(true);
+      for (const name of [...TOOL_CATEGORIES.analytics.tools, ...TOOL_CATEGORIES.aliases.tools,
+        ...TOOL_CATEGORIES.pass.tools, ...ALL_TOOLS.filter(t => t.startsWith("bulk_")),
+        "archive_email", "get_correspondence_profile", "fts_rebuild", "extract_meeting"]) {
+        expect(core.has(name), name).toBe(false);
+      }
       expect(core.has("get_connection_status")).toBe(true); // system
       expect(core.has("request_permission_escalation")).toBe(true); // always available
       expect(core.has("setup_status")).toBe(true);          // always available (CALL FIRST diagnostic)
       // Not in core:
       expect(core.has("delete_email")).toBe(false);       // deletion → complete
-      expect(core.has("save_draft")).toBe(false);         // drafts → extended
+      expect(core.has("save_draft")).toBe(true);
       expect(core.has("create_folder")).toBe(false);      // folders → extended
       expect(core.has("start_bridge")).toBe(false);       // bridge_control → complete
     });
 
     it("'extended' adds drafts, folders, and actions to core", () => {
       const ext = toolsForTier("extended");
+      for (const name of ["bulk_move_emails", "archive_email", "get_email_analytics", "pass_list", "alias_list"]) {
+        expect(ext.has(name), name).toBe(true);
+      }
       expect(ext.has("save_draft")).toBe(true);
       expect(ext.has("create_folder")).toBe(true);
       expect(ext.has("mark_email_read")).toBe(true);
-      expect(ext.has("move_to_trash")).toBe(true);
+      for (const name of ["move_to_trash", ...ALL_TOOLS.filter(t => t.includes("delete"))]) {
+        expect(ext.has(name), name).toBe(false);
+      }
       // Still not extended: deletion / bridge control
       expect(ext.has("delete_email")).toBe(false);
       expect(ext.has("shutdown_server")).toBe(false);
@@ -195,8 +207,8 @@ describe("Tool tiering", () => {
     });
 
     it("keeps the documented canonical tier counts honest", () => {
-      expect(toolsForTier("core").size).toBe(30);
-      expect(toolsForTier("extended").size).toBe(80);
+      expect(toolsForTier("core").size).toBe(22);
+      expect(toolsForTier("extended").size).toBe(75);
       expect(toolsForTier("complete").size).toBe(86);
     });
   });

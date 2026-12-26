@@ -110,6 +110,8 @@ export interface ToolCallContext {
    * content (not args) is folder-bearing.
    */
   getCallerAllowedFolders: () => string[] | undefined;
+  /** Used only by diagnostic output, which can mention calls by other agents. */
+  getVisibleTools?: () => ReadonlySet<string>;
 
   /** Live server config (SMTP host/port/username for reply-to, etc.). */
   config: ProtonMailConfig;

@@ -1,27 +1,23 @@
 // src/settings/tabs/agents.ts
 export function buildAgentsHtml(): string {
   return `
-  <div class="section-heading">Connected agents</div>
-  <div class="section-subheading">
-    Every agent authenticates as its own client and is gated independently —
-    including local (stdio) callers. Interactive agents register via OAuth and
-    you Approve/Deny them here. Headless agents (cron, CI) use a pre-approved
-    <strong>service account</strong> — create one below.
+  <div class="ag-heading">
+    <div class="section-heading">Agent permissions</div>
+    <button class="btn btn-ghost" data-action="refreshAgents">Refresh</button>
+    <button class="btn btn-primary" id="ag-create" data-action="openServiceAccountModal" disabled>New service account</button>
   </div>
+  <p class="section-subheading">Review each AI client’s request and choose its tools. New approvals follow global defaults until you allow or block a tool for that agent. Use a separate service account for each unattended client.</p>
 
-  <div class="card" style="margin-top:10px">
-    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center">
-      <button class="btn btn-ghost" id="ag-filter-pending"  data-action="switchAgentFilter" data-filter="pending"  style="font-weight:600">🔴 Pending <span id="ag-count-pending">0</span></button>
-      <button class="btn btn-ghost" id="ag-filter-active"   data-action="switchAgentFilter" data-filter="active">🟢 Active <span id="ag-count-active">0</span></button>
-      <button class="btn btn-ghost" id="ag-filter-revoked"  data-action="switchAgentFilter" data-filter="revoked">⚪ Revoked <span id="ag-count-revoked">0</span></button>
-      <button class="btn btn-ghost" id="ag-filter-audit"    data-action="switchAgentFilter" data-filter="audit">📋 Audit log</button>
-      <span style="flex:1"></span>
-      <button class="btn btn-primary" data-action="openServiceAccountModal">+ Service account</button>
+  <div class="card ag-panel">
+    <div class="ag-tabs" role="group" aria-label="Filter agents">
+      <button class="btn btn-ghost" data-action="switchAgentFilter" data-filter="pending">Pending <span id="ag-count-pending">0</span></button>
+      <button class="btn btn-ghost" data-action="switchAgentFilter" data-filter="active">Active <span id="ag-count-active">0</span></button>
+      <button class="btn btn-ghost" data-action="switchAgentFilter" data-filter="expired">Expired <span id="ag-count-expired">0</span></button>
+      <button class="btn btn-ghost" data-action="switchAgentFilter" data-filter="revoked">Revoked <span id="ag-count-revoked">0</span></button>
+      <button class="btn btn-ghost" data-action="switchAgentFilter" data-filter="audit">Audit log</button>
     </div>
-    <div id="agents-list" style="display:flex;flex-direction:column;gap:10px">
-      <div class="hint" style="text-align:center;padding:30px">Loading…</div>
-    </div>
-    <div id="agents-audit" style="display:none">
+    <div id="agents-list"><p class="ag-empty">Loading agents…</p></div>
+    <div id="agents-audit" hidden>
       <table style="width:100%;border-collapse:collapse;font-size:13px">
         <thead><tr>
           <th style="text-align:left;padding:6px;border-bottom:1px solid #333">Time (ET)</th>

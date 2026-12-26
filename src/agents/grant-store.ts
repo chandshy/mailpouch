@@ -8,13 +8,14 @@
  *
  * We deliberately keep this in memory as a Map<clientId, AgentGrant> and
  * flush the whole file on every mutation. n is small (<100 grants even in
- * aggressive use), JSON serialization is tens of μs, and atomic writes
- * eliminate the need for a lockfile.
+ * aggressive use), JSON serialization is tens of μs, and an advisory lock
+ * serializes writes from the settings and MCP processes.
  */
 
 import { readFileSync, existsSync } from "fs";
-import type { AgentGrant, AgentGrantStatus, GrantConditions } from "./types.js";
-import type { PermissionPreset, ToolName } from "../config/schema.js";
+import { AGENT_PRESETS, type AgentGrant, type AgentGrantStatus, type AgentPreset, type GrantConditions, type ToolOverrides } from "./types.js";
+import { isToolTier, type ToolTier } from "../config/schema.js";
+import { validStoredOverrides } from "./tool-access.js";
 import { logger } from "../utils/logger.js";
 import { notifications } from "./notifications.js";
 import { withFileLock } from "../utils/file-lock.js";
@@ -62,8 +63,12 @@ export interface CreatePendingArgs {
 
 export interface ApproveArgs {
   clientId: string;
-  preset: PermissionPreset;
-  toolOverrides?: Partial<Record<ToolName, boolean>>;
+  preset: AgentPreset;
+  toolTier?: ToolTier;
+  toolOverrides?: ToolOverrides;
+  /** Compare under the store lock so a stale editor cannot undo a later decision. */
+  expectedStatus?: AgentGrantStatus;
+  expectedApprovedAt?: string | null;
   conditions?: GrantConditions;
   note?: string;
   /** Apply only while the grant is still pending (a decision made elsewhere wins). */
@@ -88,7 +93,7 @@ export interface AgentGrantStoreOptions {
  */
 const MAX_PENDING_GRANTS = 50;
 const GRANT_STATUSES = new Set<AgentGrantStatus>(["pending", "active", "revoked", "expired"]);
-const GRANT_PRESETS = new Set<PermissionPreset>(["full", "read_only", "supervised", "send_only", "custom"]);
+const GRANT_PRESETS = new Set<AgentPreset>(AGENT_PRESETS);
 
 export class AgentGrantStore {
   private grants = new Map<string, AgentGrant>();
@@ -235,49 +240,44 @@ export class AgentGrantStore {
   }
 
   /**
-   * Ensure an *active* grant exists for a service account (client_credentials).
-   * Unlike the interactive flow (createPending → approve), a service account is
-   * pre-approved out-of-band at issuance, so its grant is born active. Called at
-   * startup for each persisted service account; idempotent — refreshes the
-   * preset/conditions/name on an existing grant and (re-)activates it, so an
-   * operator re-issuing or editing an account converges the grant.
+   * Use issuance settings to seed a new service grant. After that, the saved
+   * grant owns policy. A login or server restart must not undo edits or expiry.
    */
   ensureActiveServiceGrant(args: {
     clientId: string;
     clientName: string;
-    preset: PermissionPreset;
+    preset: AgentPreset;
+    toolTier?: ToolTier;
+    toolOverrides?: ToolOverrides;
     conditions?: GrantConditions;
+    note?: string;
   }): AgentGrant {
     return this.mutate(() => {
-      const now = new Date().toISOString();
       const existing = this.grants.get(args.clientId);
+      const saved = existing && isServiceAccountGrant(existing) ? existing : undefined;
+      if (saved && (saved.status === "active" || saved.status === "expired")) return saved;
+      const now = new Date().toISOString();
       const grant: AgentGrant = {
+        ...existing,
         clientId: args.clientId,
         clientName: args.clientName || "(service account)",
         status: "active",
-        preset: args.preset,
-        conditions: args.conditions,
+        preset: saved ? saved.preset : args.preset,
+        toolTier: saved ? saved.toolTier : args.toolTier,
+        toolOverrides: saved ? saved.toolOverrides : args.toolOverrides,
+        conditions: saved ? saved.conditions : args.conditions,
         createdAt: existing?.createdAt ?? now,
         approvedAt: existing?.approvedAt ?? now,
+        revokedAt: undefined,
         totalCalls: existing?.totalCalls ?? 0,
-        // Carried forward with totalCalls: this rebuild runs on every
-        // client_credentials login, so dropping it reset service accounts to
-        // "last used: never" no matter how many calls they had made.
-        lastCallAt: existing?.lastCallAt,
         transport: "http",
         credentialKind: "service_account",
-        note: LEGACY_SERVICE_ACCOUNT_GRANT_NOTE,
+        note: saved ? saved.note : (args.note ?? LEGACY_SERVICE_ACCOUNT_GRANT_NOTE),
       };
-      // No-op re-verify of an already-active service grant: this runs on EVERY
-      // client_credentials login, so re-emitting a "grant-approved" event here
-      // spammed a notification/toast on each re-auth (e.g. cowork reconnecting).
-      // Only notify on a real transition — first creation, or (re)activation of
-      // a grant that wasn't already active.
-      const wasActive = existing?.status === "active";
       this.grants.set(args.clientId, grant);
       this.persist();
       if (!existing) notifications.emitGrantChanged("grant-created", grant);
-      else if (!wasActive) notifications.emitGrantChanged("grant-approved", grant);
+      else if (existing.status !== "active") notifications.emitGrantChanged("grant-approved", grant);
       return grant;
     });
   }
@@ -309,12 +309,16 @@ export class AgentGrantStore {
     return this.mutate(() => {
       const g = this.grants.get(args.clientId);
       if (!g || (args.onlyIfPending && g.status !== "pending")) return null;
+      if (args.expectedStatus !== undefined && args.expectedStatus !== g.status) return null;
+      if (args.expectedApprovedAt !== undefined && args.expectedApprovedAt !== (g.approvedAt ?? null)) return null;
+      if (isServiceAccountGrant(g)) g.credentialKind = "service_account";
       g.status = "active";
       g.preset = args.preset;
+      g.toolTier = args.toolTier;
       g.toolOverrides = args.toolOverrides;
       g.conditions = sanitizeGrantConditions(args.conditions);
       g.note = args.note;
-      g.approvedAt = new Date().toISOString();
+      g.approvedAt = new Date(Math.max(Date.now(), (Date.parse(g.approvedAt ?? "") || 0) + 1)).toISOString();
       g.revokedAt = undefined;
       this.persist();
       notifications.emitGrantChanged("grant-approved", g);
@@ -346,11 +350,14 @@ export class AgentGrantStore {
    * Mark a grant as expired in-place. Called by the gate when it observes
    * expiresAt has passed; atomic so concurrent tool calls agree on the state.
    */
-  markExpired(clientId: string): AgentGrant | null {
+  markExpired(clientId: string, expectedApprovedAt?: string): AgentGrant | null {
     return this.mutate(() => {
       const g = this.grants.get(clientId);
       if (!g) return null;
       if (g.status === "expired") return g;
+      // An expiry observed before this lock was acquired must not undo a
+      // concurrent renewal or turn an explicit revocation into an expiry.
+      if (g.status !== "active" || (expectedApprovedAt && g.approvedAt !== expectedApprovedAt)) return null;
       g.status = "expired";
       this.persist();
       notifications.emitGrantChanged("grant-expired", g);
@@ -468,7 +475,8 @@ export class AgentGrantStore {
     }
   }
 
-  list(filter?: { status?: AgentGrantStatus }): AgentGrant[] {
+  list(filter?: { status?: AgentGrantStatus; fresh?: boolean }): AgentGrant[] {
+    if (filter?.fresh) this.reloadMerge();
     const rows = [...this.grants.values()];
     if (filter?.status) return rows.filter(g => g.status === filter.status);
     return rows;
@@ -483,6 +491,9 @@ export class AgentGrantStore {
     const cutoff = now - retainDays * 24 * 60 * 60_000;
     return [...this.grants.values()].filter(g => {
       if (g.status !== "revoked" && g.status !== "expired") return false;
+      // An expired but still-issued service credential must not recreate
+      // its original, possibly broader grant on the next sign-in.
+      if (g.status === "expired" && isServiceAccountGrant(g)) return false;
       const endAt = g.revokedAt ?? g.approvedAt ?? g.createdAt;
       // Inclusive: retainDays=0 means "everything already revoked", which is
       // otherwise a coin flip against a same-millisecond cutoff.
@@ -524,7 +535,8 @@ function isValidAuthorizationGrant(value: unknown): value is AgentGrant {
   if (typeof value.clientId !== "string" || !value.clientId) return false;
   if (typeof value.clientName !== "string") return false;
   if (typeof value.status !== "string" || !GRANT_STATUSES.has(value.status as AgentGrantStatus)) return false;
-  if (typeof value.preset !== "string" || !GRANT_PRESETS.has(value.preset as PermissionPreset)) return false;
+  if (value.toolTier !== undefined && !isToolTier(value.toolTier)) return false;
+  if (typeof value.preset !== "string" || !GRANT_PRESETS.has(value.preset as AgentPreset)) return false;
   if (typeof value.createdAt !== "string" || !value.createdAt) return false;
   if (typeof value.totalCalls !== "number" || !Number.isSafeInteger(value.totalCalls) || value.totalCalls < 0) return false;
   if (!optionalString(value.approvedAt) || !optionalString(value.revokedAt) || !optionalString(value.lastCallAt)
@@ -533,18 +545,12 @@ function isValidAuthorizationGrant(value: unknown): value is AgentGrant {
     || !optionalString(value.lastConnectedAt)) return false;
   if (value.transport !== undefined && value.transport !== "http" && value.transport !== "stdio") return false;
   if (value.credentialKind !== undefined && value.credentialKind !== "service_account") return false;
-  if (!validToolOverrides(value.toolOverrides) || !validConditions(value.conditions)) return false;
+  if (!validStoredOverrides(value.toolOverrides) || !validConditions(value.conditions)) return false;
   return true;
 }
 
 function optionalString(value: unknown): boolean {
   return value === undefined || typeof value === "string";
-}
-
-function validToolOverrides(value: unknown): boolean {
-  if (value === undefined) return true;
-  if (!isRecord(value)) return false;
-  return Object.values(value).every(override => typeof override === "boolean");
 }
 
 function validConditions(value: unknown): boolean {

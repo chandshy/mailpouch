@@ -48,11 +48,12 @@
  *   separate device or disable the HTTP API and use the terminal TUI only.
  */
 
-import { readFileSync, writeFileSync, existsSync, appendFileSync, renameSync } from "fs";
-import { homedir } from "os";
-import { join } from "path";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, appendFileSync, renameSync } from "fs";
+import { dirname } from "path";
+import { profileHomeFile } from "../utils/home-path.js";
+import { agentEscalation } from "../agents/escalation.js";
 import { randomBytes } from "crypto";
-import { buildPermissions } from "../config/loader.js";
+import { buildPermissions, getConfigPath } from "../config/loader.js";
 import { ALL_TOOLS, type PermissionPreset, type ToolName } from "../config/schema.js";
 import { withFileLock } from "../utils/file-lock.js";
 
@@ -98,15 +99,12 @@ export interface EscalationRecord {
   /** Tools whose rate limit will be relaxed (computed at request time). */
   unthrottledTools: string[];
   /**
-   * OAuth/MCP client id of the agent that requested this escalation.
-   * PERM-002 (audit 2026-05-28): the approval card used to omit this, so a
-   * human approving challenge X (intended for Agent A) silently raised the
-   * global preset ceiling for every connected agent. Surfacing the
-   * requester lets the operator decide whether to approve. Optional for
-   * back-compat with pre-v3.0.50 pending files. May be the literal string
-   * "stdio" for the local stdio transport (no OAuth client identity).
+   * Identity displayed to the reviewer and matched again when applying
+   * an approved request. Trusted local sessions use "stdio".
    */
   requestedByClientId?: string;
+  /** Exact approval revision reviewed for a per-agent request. */
+  agentApprovedAt?: string;
   /**
    * Display-friendly name of the requesting client, as recorded in the
    * agent-grants store. Rendered next to the client id on the approval
@@ -124,6 +122,7 @@ export interface AuditEntry {
   toPreset: PermissionPreset;
   reason?: string;
   via?: string;
+  clientId?: string;
 }
 
 interface PendingFile {
@@ -133,16 +132,20 @@ interface PendingFile {
 
 // ─── File paths ────────────────────────────────────────────────────────────────
 
+function escalationPath(envName: string, basename: string): string {
+  if (process.env[envName]) return process.env[envName];
+  const path = profileHomeFile(envName, basename, getConfigPath());
+  // The lock is created beside the file, even before the first request.
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  return path;
+}
+
 export function getPendingFilePath(): string {
-  const envPath = process.env.MAILPOUCH_PENDING;
-  if (envPath) return envPath;
-  return join(homedir(), ".mailpouch.pending.json");
+  return escalationPath("MAILPOUCH_PENDING", ".mailpouch.pending.json");
 }
 
 export function getAuditLogPath(): string {
-  const envPath = process.env.MAILPOUCH_AUDIT;
-  if (envPath) return envPath;
-  return join(homedir(), ".mailpouch.audit.jsonl");
+  return escalationPath("MAILPOUCH_AUDIT", ".mailpouch.audit.jsonl");
 }
 
 // ─── File I/O ─────────────────────────────────────────────────────────────────
@@ -305,7 +308,7 @@ export function requestEscalation(
    * OAuth client id is available. Optional for back-compat with internal
    * callers that don't have a client context.
    */
-  options?: { clientId?: string; clientName?: string },
+  options?: { clientId?: string; clientName?: string; scope?: "agent" },
 ): RequestResult {
   // PERM-006: serialize the load→check→save cycle across processes so two
   // concurrent requests can't both pass the MAX_PENDING / rate-limit checks
@@ -315,7 +318,13 @@ export function requestEscalation(
   if (evictExpired(data)) savePendingFile(data);
 
   // ── Upgrade check ─────────────────────────────────────────────────────────
-  if (!isUpgrade(currentPreset, targetPreset)) {
+  const scoped = options?.scope === "agent";
+  const proposal = scoped && options.clientId ? agentEscalation(options.clientId, targetPreset) : undefined;
+  if (scoped && !proposal) return { ok: false, error: "An active grant is required. Review this client under Settings → Agents." };
+  if (proposal && !proposal.newTools.length) {
+    return { ok: false, error: "This preset adds no eligible tools. Review explicit blocks and limits under Settings → Agents." };
+  }
+  if (!scoped && !isUpgrade(currentPreset, targetPreset)) {
     return {
       ok:    false,
       error: `'${targetPreset}' is not a higher privilege level than '${currentPreset}'. ` +
@@ -352,7 +361,7 @@ export function requestEscalation(
     ));
     return {
       ok:    false,
-      error: `An escalation is already pending (ID ${p.id}, expires in ${secsLeft}s). ` +
+      error: `An escalation is already pending (expires in ${secsLeft}s). ` +
              `Ask the human to approve or deny it in the settings UI first.`,
     };
   }
@@ -361,8 +370,8 @@ export function requestEscalation(
   const id         = randomBytes(16).toString("hex");
   const now        = new Date();
   const expiresAt  = new Date(now.getTime() + EXPIRY_MS);
-  const newTools         = computeNewTools(currentPreset, targetPreset);
-  const unthrottledTools = computeUnthrottledTools(currentPreset, targetPreset);
+  const newTools         = proposal?.newTools ?? computeNewTools(currentPreset, targetPreset);
+  const unthrottledTools = proposal ? [] : computeUnthrottledTools(currentPreset, targetPreset);
 
   // Strip ANSI escapes first, then bare control chars — the alternation
   // order matters so a leading `\x1b[Nm`-style escape consumes the whole
@@ -386,6 +395,7 @@ export function requestEscalation(
     newTools,
     unthrottledTools,
     requestedByClientId:   sanitizeIdentifier(options?.clientId),
+    agentApprovedAt:       proposal?.approvedAt,
     requestedByClientName: sanitizeIdentifier(options?.clientName),
   };
 
@@ -424,13 +434,12 @@ export function getPendingEscalations(): EscalationRecord[] {
 }
 
 export type ApproveResult =
-  | { ok: true;  targetPreset: PermissionPreset }
+  | { ok: true;  targetPreset: PermissionPreset; clientId?: string }
   | { ok: false; error: string };
 
 /**
- * Mark an escalation as approved and return the preset to apply.
- * The caller (settings server) is responsible for actually updating the
- * config file — this function only records the decision.
+ * Apply a scoped approval under the challenge lock. Only trusted, unscoped
+ * requests return a global preset for the settings caller to apply.
  */
 export function approveEscalation(
   id: string,
@@ -449,6 +458,17 @@ export function approveEscalation(
     return { ok: false, error: "Challenge has expired." };
   }
 
+  const clientId = e.requestedByClientId;
+  const scoped = !!e.agentApprovedAt || (!!clientId && clientId !== "stdio");
+  if (scoped) {
+    const proposal = clientId && e.agentApprovedAt && agentEscalation(clientId, e.targetPreset);
+    if (!proposal || proposal.approvedAt !== e.agentApprovedAt || !proposal.newTools.length ||
+      proposal.newTools.length !== e.newTools.length || proposal.newTools.some((tool, i) => e.newTools[i] !== tool) ||
+      !proposal.apply()) {
+      return { ok: false, error: "Agent permissions changed. Deny this request and review a new one." };
+    }
+  }
+
   e.status     = "approved";
   e.resolvedAt = new Date().toISOString();
   e.resolvedBy = via;
@@ -461,9 +481,10 @@ export function approveEscalation(
     fromPreset: e.currentPreset,
     toPreset:   e.targetPreset,
     via,
+    clientId,
   });
 
-  return { ok: true, targetPreset: e.targetPreset };
+  return { ok: true, targetPreset: e.targetPreset, ...(scoped ? { clientId } : {}) };
   }); // end withFileLock
 }
 

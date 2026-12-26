@@ -16,7 +16,8 @@ export function buildStatusHtml(p: StatusParams): string {
       <tr><td>Settings UI port</td><td><code>${p.runningPort}</code> <span style="color:var(--muted);font-size:12px">(currently running)</span></td></tr>
       <tr><td>Config exists</td><td id="info-config-exists">—</td></tr>
       <tr><td>Active preset</td><td id="info-preset">—</td></tr>
-      <tr><td>Disabled tools</td><td id="info-disabled">—</td></tr>
+      <tr><td>Global tool tier</td><td id="info-tier">—</td></tr>
+      <tr><td>Disabled in this tier</td><td id="info-disabled">—</td></tr>
       <tr><td>Rate-limited tools</td><td id="info-rate-limited">—</td></tr>
       <tr><td>Credential storage</td><td id="info-credential-storage">—</td></tr>
     </table>
@@ -24,8 +25,8 @@ export function buildStatusHtml(p: StatusParams): string {
 
   <div class="card">
     <div class="card-title">MCP Config Snippet</div>
-    <div class="card-desc">Paste this into your MCP host's config under <code>mcpServers</code>.</div>
-    <pre class="code-block" id="claude-snippet">Loading…</pre>
+    <div class="card-desc">Add this entry under <code>mcpServers</code> if your AI client uses JSON configuration.</div>
+    <pre class="code-block" id="client-snippet">Loading…</pre>
     <div class="copy-row">
       <button class="btn btn-ghost btn-sm" data-action="copySnippet">Copy</button>
     </div>

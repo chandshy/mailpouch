@@ -1,17 +1,31 @@
 /**
  * Module-scoped singletons for the agent system.
  *
- * The MCP server and the settings HTTP server run in the same Node
- * process, so they can share these instances directly. The instances
- * are populated by the bootstrap path in index.ts and read from the
- * settings server's route handlers. Access is synchronous and returns
- * undefined when the bootstrap hasn't run yet (e.g. unit tests that
- * instantiate the settings server in isolation).
+ * The embedded server and standalone settings launcher share a profile
+ * on disk, even when they are running in different processes.
  */
+import { AgentGrantStore } from "./grant-store.js";
+import { AgentAuditLog } from "./audit.js";
+import { ServiceAccountStore } from "./service-account-store.js";
+import { getConfigPath } from "../config/loader.js";
+import { mkdirSync } from "fs";
+import { dirname } from "path";
+import { profileHomeFile } from "../utils/home-path.js";
 
-import type { AgentGrantStore } from "./grant-store.js";
-import type { AgentAuditLog } from "./audit.js";
-import type { ServiceAccountStore } from "./service-account-store.js";
+export function openAgentServices() {
+  function statePath(envName: string, basename: string): string {
+    const path = profileHomeFile(envName, basename, getConfigPath());
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    return path;
+  }
+  const grantsPath = statePath("MAILPOUCH_AGENTS", ".mailpouch-agents.json");
+  const accountsPath = statePath("MAILPOUCH_SERVICE_ACCOUNTS", ".mailpouch-service-accounts.json");
+  const agentGrants = new AgentGrantStore(grantsPath);
+  const agentAudit = new AgentAuditLog({ path: statePath("MAILPOUCH_AGENT_AUDIT", ".mailpouch-agent-audit.jsonl") });
+  const serviceAccounts = new ServiceAccountStore(accountsPath);
+  registerAgentServices(agentGrants, agentAudit, serviceAccounts);
+  return { agentGrants, agentAudit, serviceAccounts, policyPaths: [getConfigPath(), grantsPath, accountsPath] };
+}
 
 let _grants: AgentGrantStore | null = null;
 let _audit: AgentAuditLog | null = null;

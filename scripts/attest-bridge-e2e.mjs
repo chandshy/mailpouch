@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import {
   BRIDGE_E2E_STATUS_CONTEXT,
   normalizeCommitSha,
+  postCommitStatus,
 } from "./lib/release-attestations.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -56,7 +57,7 @@ const serverBase = (process.env.GITHUB_SERVER_URL ?? "https://github.com").repla
 const targetUrl = `${serverBase}/${repository}/commit/${sha}`;
 
 async function postStatus(state, description) {
-  const response = await fetch(`${apiBase}/repos/${repository}/statuses/${sha}`, {
+  await postCommitStatus(`${apiBase}/repos/${repository}/statuses/${sha}`, {
     method: "POST",
     headers: {
       Accept: "application/vnd.github+json",
@@ -72,10 +73,6 @@ async function postStatus(state, description) {
       target_url: targetUrl,
     }),
   });
-  if (!response.ok) {
-    const body = (await response.text()).slice(0, 500);
-    throw new Error(`Could not write GitHub commit status (${response.status}): ${body}`);
-  }
 }
 
 await postStatus("pending", "Full local Proton Bridge E2E is running");

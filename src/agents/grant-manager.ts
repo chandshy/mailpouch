@@ -7,9 +7,8 @@
  * cheap and conditional permissions are applied consistently.
  *
  * Design notes
- *  - The grant's preset is intersected with the global preset to produce
- *    the effective permissions. A grant can never widen what the global
- *    config allows.
+ *  - Grants follow global tool settings unless a user explicitly allows
+ *    an exception. All account, folder, quota and confirmation checks remain.
  *  - Expiry is checked at call time. Crossing expiresAt transitions the
  *    grant to "expired" and logs the status change — the MCP client will
  *    get a 401-equivalent on its next call, which is the clearest signal.
@@ -20,7 +19,8 @@
  */
 
 import type { AgentGrant, GrantCheckResult } from "./types.js";
-import { canonicalToolName, TOOL_ALIASES, type ToolName, type PermissionPreset } from "../config/schema.js";
+import { ALL_TOOLS, canonicalToolName, effectiveToolTier, tierAllowsCall, type ToolTier, type ToolName, type PermissionPreset, type ServerPermissions } from "../config/schema.js";
+import { agentToolEnabled, toolSetting } from "./tool-access.js";
 import { buildPermissions } from "../config/loader.js";
 import {
   grantHasExpired,
@@ -40,8 +40,10 @@ export interface GrantCheckContext {
   targetAccountId?: string;
   /** Opaque identity of targetAccountId, checked against the approval-time binding. */
   targetAccountIdentity?: string;
-  /** The global config preset — the upper bound for the grant. */
+  /** Production supplies the saved tool map, including custom switches. */
   globalPreset: PermissionPreset;
+  globalPermissions?: ServerPermissions;
+  globalTier?: ToolTier;
 }
 
 export interface GrantCheckOptions {
@@ -76,6 +78,39 @@ export class GrantManager {
     const tool = canonicalToolName(ctx.tool) as ToolName;
     const normalizedCtx: GrantCheckContext = tool === ctx.tool ? ctx : { ...ctx, tool };
     const snapshot = options.snapshot ?? this.getAuthorizationSnapshot(ctx.clientId);
+    const denial = this.identityDenial(ctx, snapshot);
+    if (denial) return denial;
+    if (snapshot.kind !== "present") return { allowed: false };
+    const grant = snapshot.grant;
+    const decision = this.toolDecision(grant, tool, ctx);
+    if (!decision.allowed) return decision;
+    const scope = this.checkFolderCondition(grant, normalizedCtx, decision.effectivePreset!);
+    if (!scope.allowed) return scope;
+    return this.applyHourlyRateCap(grant, tool, decision, reserveHourlyToolSlot);
+  }
+
+  /**
+   * Discovery checks one durable identity snapshot and never reserves a slot.
+   * A folder restriction is evaluated at invocation, when arguments exist.
+   */
+  availableTools(
+    ctx: Omit<GrantCheckContext, "tool" | "args">,
+    snapshot = this.getAuthorizationSnapshot(ctx.clientId),
+  ): Set<string> {
+    const visible = new Set<string>();
+    if (snapshot.kind !== "present" || this.identityDenial(ctx, snapshot)) return visible;
+    for (const tool of ALL_TOOLS) {
+      if (!this.toolDecision(snapshot.grant, tool, ctx).allowed) continue;
+      const cap = this.hourlyRateCapForTool(snapshot.grant, tool);
+      if (cap !== null && cap !== 0) visible.add(tool);
+    }
+    return visible;
+  }
+
+  private identityDenial(
+    ctx: Omit<GrantCheckContext, "tool" | "args">,
+    snapshot: AuthorizationGrantSnapshot,
+  ): GrantCheckResult | undefined {
     if (snapshot.kind === "unavailable") {
       return { allowed: false, reason: "Grant records are unavailable; denied fail-closed." };
     }
@@ -114,7 +149,7 @@ export class GrantManager {
 
     // Status is "active" — check conditions.
     if (grantHasExpired(grant)) {
-      this.store.markExpired(grant.clientId);
+      this.store.markExpired(grant.clientId, grant.approvedAt);
       return { allowed: false, reason: `Grant for '${grant.clientName}' expired.` };
     }
 
@@ -149,54 +184,39 @@ export class GrantManager {
       }
     }
 
-    // Tool override always wins, in either direction.
-    const overrides = grant.toolOverrides as Record<string, boolean | undefined> | undefined;
-    const legacyAlias = Object.entries(TOOL_ALIASES)
-      .find(([, canonical]) => canonical === tool)?.[0];
-    const legacyOverride = legacyAlias ? overrides?.[legacyAlias] : undefined;
-    const override = overrides?.[tool] ?? overrides?.[ctx.tool] ?? legacyOverride;
-    if (override === false) {
-      return { allowed: false, reason: `Tool '${tool}' is explicitly denied for '${grant.clientName}'.` };
-    }
-    if (override === true) {
-      // Override opens the tool but it still needs to exist in the global preset.
-      if (!this.globalAllows(normalizedCtx.globalPreset, tool)) {
-        return { allowed: false, reason: `Tool '${tool}' is disabled by the global preset; per-agent override cannot widen the server's ceiling.` };
-      }
-      return this.applyHourlyRateCap(
-        grant,
-        tool,
-        this.checkFolderCondition(grant, normalizedCtx, grant.preset),
-        reserveHourlyToolSlot,
-      );
-    }
+    return undefined;
+  }
 
-    // PERM-013: a "custom" grant has no meaningful preset map of its own —
-    // buildPermissions("custom") enables every tool, identical to "full". The
-    // user's intent for a custom grant lives entirely in `toolOverrides`,
-    // which were already applied above. With no override the tool is NOT in
-    // the custom surface, so it must default-deny here. The old rank table
-    // ranked custom == full (3); intersecting custom with a lower global
-    // preset returned the GLOBAL preset and then consulted its enabled-map,
-    // silently re-enabling tools the user had disabled in the custom set.
-    if (grant.preset === "custom") {
-      return { allowed: false, reason: `Tool '${tool}' is not in the custom grant surface for '${grant.clientName}' (custom grants allow only explicitly-overridden tools).` };
+  private toolDecision(
+    grant: AgentGrant,
+    tool: ToolName,
+    ctx: Pick<GrantCheckContext, "globalPreset" | "globalPermissions" | "globalTier" | "args">,
+  ): GrantCheckResult {
+    const global = ctx.globalPermissions ?? this.presetPermissions(ctx.globalPreset);
+    if (!ALL_TOOLS.includes(tool) || !global.tools[tool]) {
+      return { allowed: false, reason: "Tool is not registered in server permissions." };
     }
-
-    // No override — intersect the actual per-tool maps. Preset names are not a
-    // total order: send_only includes sending but omits analytics, while
-    // read_only includes analytics but omits sending. Choosing either preset
-    // by rank can therefore enable a tool absent from the other side.
-    if (!this.globalAllows(grant.preset, tool) || !this.globalAllows(normalizedCtx.globalPreset, tool)) {
-      return { allowed: false, reason: `Tool '${tool}' is outside the grant/global preset intersection for '${grant.clientName}'.` };
+    const override = toolSetting(grant.toolOverrides, tool);
+    const tier = effectiveToolTier(ctx.globalTier, grant.toolTier);
+    if (!tierAllowsCall(tier, tool, ctx.args, override === "allow")) {
+      return { allowed: false, reason: "This tool is outside the agent’s tool tier." };
     }
-
-    return this.applyHourlyRateCap(
-      grant,
-      tool,
-      this.checkFolderCondition(grant, normalizedCtx, grant.preset),
-      reserveHourlyToolSlot,
-    );
+    // Custom is an explicit list. Never use buildPermissions("custom") as a
+    // grant base, since it initializes all switches to enabled for editing.
+    const base = grant.preset === "global" ||
+      (grant.preset !== "custom" && this.presetPermissions(grant.preset).tools[tool].enabled);
+    if (!agentToolEnabled(global.tools[tool].enabled, base, override)) {
+      const cause = override === false ? "explicitly denied"
+        : override === true ? "disabled by the global preset"
+        : grant.preset === "custom" ? "not in the custom grant surface"
+        : "outside the grant/global preset intersection";
+      return { allowed: false, reason: `Tool '${tool}' is ${cause} for '${grant.clientName}'.` };
+    }
+    return {
+      allowed: true,
+      effectivePreset: grant.preset === "global" ? global.preset : grant.preset,
+      ...(override === "allow" ? { globalExceptionFor: tool } : {}),
+    };
   }
 
   /**
@@ -211,7 +231,7 @@ export class GrantManager {
     result: GrantCheckResult,
     reserveHourlyToolSlot: boolean,
   ): GrantCheckResult {
-    if (!result.allowed || !reserveHourlyToolSlot) return result;
+    if (!result.allowed) return result;
 
     const cap = this.hourlyRateCapForTool(grant, canonicalTool);
     if (cap === undefined) return result;
@@ -228,6 +248,7 @@ export class GrantManager {
       };
     }
 
+    if (!reserveHourlyToolSlot) return result;
     const reservation = this.store.reserveHourlyToolCall(grant.clientId, canonicalTool, cap);
     if (reservation.failure === "quota_store_unavailable") {
       return {
@@ -244,6 +265,16 @@ export class GrantManager {
     return result;
   }
 
+  /** A fixed preset can be stricter than the server. Apply its hourly
+   * limits to this agent, never to another agent's shared rate bucket. */
+  private hourlyRateCapForTool(grant: AgentGrant, tool: ToolName): number | null | undefined {
+    const cap = this.configuredCap(grant, tool);
+    if (cap === null || grant.preset === "global" || grant.preset === "custom") return cap;
+    const preset = this.presetPermissions(grant.preset).tools[tool];
+    if (preset?.rateLimit == null) return cap;
+    return Math.min(preset.rateLimit, cap ?? preset.rateLimit);
+  }
+
   /**
    * Return the cap configured for a canonical tool.  Normal settings saves
    * only permit canonical keys, but legacy/manual grant files can contain an
@@ -254,7 +285,7 @@ export class GrantManager {
    * `undefined` means no cap. `null` represents malformed persisted data and
    * is denied by the caller rather than accidentally treated as unlimited.
    */
-  private hourlyRateCapForTool(grant: AgentGrant, canonicalTool: ToolName): number | null | undefined {
+  private configuredCap(grant: AgentGrant, canonicalTool: ToolName): number | null | undefined {
     const caps = grant.conditions?.maxCallsPerHourByTool as Record<string, unknown> | undefined;
     if (!caps) return undefined;
 
@@ -326,17 +357,13 @@ export class GrantManager {
     return { allowed: true, effectivePreset: effective };
   }
 
-  private globalAllows(preset: PermissionPreset, tool: string): boolean {
-    // Memoize on preset — buildPermissions materializes a full map per call,
-    // but the preset→permissions mapping is pure. `check()` can consult this
-    // twice per call (once for the override path, once for the preset path),
-    // and a high-QPS agent would materialize the same map over and over.
+  private presetPermissions(preset: PermissionPreset): ServerPermissions {
     let perms = this.permsCache.get(preset);
     if (!perms) {
       perms = buildPermissions(preset);
       this.permsCache.set(preset, perms);
     }
-    return !!perms.tools[tool as ToolName]?.enabled;
+    return perms;
   }
 
   private readonly permsCache = new Map<PermissionPreset, ReturnType<typeof buildPermissions>>();

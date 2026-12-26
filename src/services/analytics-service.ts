@@ -54,7 +54,7 @@ function localDateKey(d: Date): string {
  * and for addresses without a recognisable company segment.
  *
  * Examples:
- *   anthropic.com  → Anthropic
+ *   example.com    → Example
  *   cs.mit.edu     → MIT
  *   co.uk compound → uses third-level label
  */

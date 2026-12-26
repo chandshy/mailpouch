@@ -433,7 +433,7 @@ export const handlers: Record<string, ToolHandler> = {
     // Accept nested folder paths (mirror bulk_move_emails) — nested folders are
     // first-class in get_folders. Reject only traversal / control chars / bad
     // slashes, NOT the "/" separator itself (the old leaf-only validator broke
-    // every nested target). A leaf ("Work") or sub-path ("Life/Bills/Anthropic")
+    // every nested target). A leaf ("Work") or sub-path ("Life/Bills/Utilities")
     // is namespaced under Folders/; a fully-qualified "Folders/…" / "Labels/…"
     // path is used as-is. The service re-validates the final path.
     if (

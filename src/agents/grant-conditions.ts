@@ -64,7 +64,7 @@ function validIpPin(value: unknown): value is string {
  */
 export function validateGrantConditions(input: unknown): GrantConditionsValidationResult {
   if (input === undefined) return { ok: true };
-  if (typeof input !== "object" || Array.isArray(input)) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
     return { ok: false, error: "conditions must be an object." };
   }
 

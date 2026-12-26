@@ -157,7 +157,7 @@ export const defs: ToolDef[] = [
             properties: {
               email:            { type: "string" },
               name:             { type: "string", description: "Display name seen in email headers" },
-              domain:           { type: "string", description: "Email domain (e.g. anthropic.com)" },
+              domain:           { type: "string", description: "Email domain (e.g. example.com)" },
               organization:     { type: "string", description: "Inferred org name; absent for personal providers" },
               emailsSent:       { type: "number" },
               emailsReceived:   { type: "number" },

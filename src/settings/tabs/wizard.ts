@@ -1,5 +1,5 @@
 // src/settings/tabs/wizard.ts
-import { ALL_TOOLS } from "../../config/schema.js";
+import { clientInstallHtml } from "../client-install.js";
 
 export interface WizardParams {
   certBrowsePlaceholderAttr: string;
@@ -11,7 +11,7 @@ export function buildWizardHtml(p: WizardParams): string {
 
     <!-- Progress bar -->
     <div class="wiz-progress" id="wiz-progress" role="progressbar" aria-label="Setup progress">
-      <div class="wiz-progress-fill" id="wiz-progress-fill" style="width:0%"></div>
+      <div class="wiz-progress-fill" id="wiz-progress-fill" aria-hidden="true"></div>
       <div class="wiz-step-node active" id="wnode-0">
         <div class="wiz-step-circle">1</div>
         <div class="wiz-step-label">Welcome</div>
@@ -74,7 +74,7 @@ export function buildWizardHtml(p: WizardParams): string {
             <div class="wiz-feature-icon">🔒</div>
             <div>
               <div class="wiz-feature-title">Permission Controls</div>
-              <div class="wiz-feature-desc">You choose exactly what Claude is allowed to do</div>
+              <div class="wiz-feature-desc">Choose which tools each AI agent can use</div>
             </div>
           </div>
         </div>
@@ -100,10 +100,8 @@ export function buildWizardHtml(p: WizardParams): string {
           <div class="wiz-prereq">
             <div class="wiz-prereq-icon">🤖</div>
             <div>
-              <div class="wiz-prereq-name">Claude Desktop</div>
-              <div class="wiz-prereq-desc">Or another MCP-compatible host.
-                <a href="https://claude.ai/download" target="_blank" rel="noopener" style="color:var(--primary)">Download →</a>
-              </div>
+              <div class="wiz-prereq-name">An MCP-compatible AI client</div>
+              <div class="wiz-prereq-desc">Use a desktop app, editor, or command-line agent that supports MCP.</div>
             </div>
           </div>
         </div>
@@ -269,8 +267,8 @@ export function buildWizardHtml(p: WizardParams): string {
       <div class="wiz-panel" id="wpanel-3" role="tabpanel" aria-label="Permissions">
         <div class="wiz-title">Set AI Permissions</div>
         <div class="wiz-subtitle">
-          Choose how much Claude is allowed to do. You can fine-tune individual tools
-          from the Permissions tab after setup.
+          New profiles start with Core for basic email. Choose the global permission preset here.
+          After setup, change the tool tier under Permissions or customize access under Agents.
         </div>
 
         <div class="perm-preset-grid" role="radiogroup" aria-label="Permission preset">
@@ -282,7 +280,7 @@ export function buildWizardHtml(p: WizardParams): string {
                 Read-Only
                 <span class="perm-preset-tag tag-safe">Recommended</span>
               </div>
-              <div class="perm-preset-desc">Reading, searching, analytics, and connection status only. Cannot send, move, delete, or modify anything. Safest starting point.</div>
+              <div class="perm-preset-desc">Read and search email and check the connection. Sending and changes to messages are blocked.</div>
             </div>
           </label>
 
@@ -294,7 +292,7 @@ export function buildWizardHtml(p: WizardParams): string {
                 Supervised
                 <span class="perm-preset-tag tag-mod">Rate limited</span>
               </div>
-              <div class="perm-preset-desc">All tools enabled. High limits on sending and bulk ops; stricter caps on deletion and destructive actions. Reading unlimited.</div>
+              <div class="perm-preset-desc">Enable the tools in your tier. Reading is unlimited. Sending and other sensitive actions have rate limits.</div>
             </div>
           </label>
 
@@ -315,7 +313,7 @@ export function buildWizardHtml(p: WizardParams): string {
                 Full Access
                 <span class="perm-preset-tag tag-high">No limits</span>
               </div>
-              <div class="perm-preset-desc">All ${ALL_TOOLS.length} tools, no rate limits. Grant only when you fully trust the agent to act autonomously.</div>
+              <div class="perm-preset-desc">Enable all tools in your tier with no shared rate limits. Only choose this for trusted clients.</div>
             </div>
           </label>
         </div>
@@ -383,7 +381,7 @@ export function buildWizardHtml(p: WizardParams): string {
         <div class="done-hero">
           <div class="done-check">✓</div>
           <h2>You're all set!</h2>
-          <p>mailpouch is configured. The last step is registering it with your MCP host.</p>
+          <p>Mailpouch is configured. Connect your AI client and approve its access.</p>
         </div>
 
         <div id="done-write-section">
@@ -391,54 +389,25 @@ export function buildWizardHtml(p: WizardParams): string {
             <div class="done-step-num">1</div>
             <div class="done-step-body">
               <div class="done-step-title">Connect your app</div>
-              <div class="done-step-desc">Choose how the app should connect, then set it up below (or copy the text into your app's settings).</div>
+              <div class="done-step-desc">Choose how your AI client connects. Copy this example into its MCP settings and adapt it to the format your client uses.</div>
               <div style="margin:8px 0">
                 <label style="display:block;margin-bottom:6px"><input type="radio" name="wiz-cc-transport" value="stdio" checked data-change="wizSetTransport"> <strong>Just this computer</strong> <span style="color:var(--muted)">(recommended — simplest)</span></label>
                 <label style="display:block"><input type="radio" name="wiz-cc-transport" value="http" data-change="wizSetTransport"> <strong>Share one connection</strong> <span style="color:var(--muted)">(for several apps or devices; needs remote access on)</span></label>
               </div>
               <pre class="code-block" id="done-snippet" style="margin-top:10px;font-size:12px">Loading…</pre>
               <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
-                <button class="btn btn-primary btn-sm" data-action="wizWriteClaudeCode" aria-label="Set up Claude Code">Set up Claude Code</button>
-                <button class="btn btn-ghost btn-sm" data-action="wizCopySnippet" aria-label="Copy setup text">Copy</button>
+                <button class="btn btn-primary btn-sm" data-action="wizCopySnippet">Copy configuration</button>
               </div>
-              <div id="wiz-cc-result" style="display:none"></div>
-              <div id="copy-result" style="display:none"></div>
+              ${clientInstallHtml("wiz")}
             </div>
           </div>
-
-          <div class="done-step-row" id="claude-write-row" style="display:none">
+          <div class="done-step-row">
             <div class="done-step-num">2</div>
             <div class="done-step-body">
-              <div class="done-step-title">Claude Desktop detected</div>
-              <div class="done-step-desc">Claude Desktop was found on this machine. You can write the config directly — won't affect any other MCP servers.</div>
-              <button class="btn btn-primary" id="btn-write-claude" data-action="wizWriteClaudeDesktop" aria-label="Write Claude Desktop config">
-                Write to Claude Desktop →
-              </button>
-              <div id="write-result" style="display:none"></div>
+              <div class="done-step-title">Approve your AI client</div>
+              <div class="done-step-desc">Reload the client and connect to Mailpouch. Open Settings → Agents → Pending to review its tools and approve access. You can change those permissions later under Active.</div>
             </div>
           </div>
-
-          <div class="done-step-row" id="restart-row" style="display:none">
-            <div class="done-step-num" id="restart-step-num">3</div>
-            <div class="done-step-body">
-              <div class="done-step-title">Restart Claude Desktop</div>
-              <div class="done-step-desc">Claude Desktop loads MCP servers at startup. A restart picks up the new config.</div>
-              <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px">
-                <button class="btn btn-primary" id="btn-restart-claude" data-action="wizRestartClaude" aria-label="Restart Claude Desktop">
-                  Restart Claude Desktop
-                </button>
-                <button class="btn btn-ghost" data-action="wizSkipRestart" aria-label="I will restart manually">
-                  I'll restart manually
-                </button>
-              </div>
-              <div id="restart-result" style="display:none"></div>
-            </div>
-          </div>
-        </div>
-
-        <div id="done-complete" style="display:none" class="done-complete-msg">
-          <div class="done-check-small">✓</div>
-          <strong>Done!</strong> Claude Desktop is restarting. Open it in a few seconds and Proton Mail tools will be available.
         </div>
 
         <div class="wiz-actions" style="margin-top:24px">

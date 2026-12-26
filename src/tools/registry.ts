@@ -36,8 +36,7 @@ import type { EscalationHandler } from "./escalation.js";
  *
  * The dispatcher in `src/index.ts` already reads `args.account_id` and
  * routes the call to the matching account's IMAP/SMTP services (added in
- * B1 / PR #60, shipped via PR #63). Strict-schema MCP clients — Claude
- * Code's typed function-call interface is the immediate example — strip
+ * B1 / PR #60, shipped via PR #63). Strict-schema MCP clients strip
  * arguments not declared in `inputSchema.properties` before forwarding
  * the JSON-RPC call, so without this declaration the runtime routing is
  * unreachable from those clients and every call silently runs against

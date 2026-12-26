@@ -187,7 +187,7 @@ export function preflightTrayBinary(platform: NodeJS.Platform = process.platform
 }
 
 /**
- * MCPs are commonly spawned by GUI clients (Claude Desktop, VS Code)
+ * MCPs are commonly spawned by desktop AI clients
  * that strip `DISPLAY` / `WAYLAND_DISPLAY` from the child env, even
  * when the user running the client is on a graphical session. Without
  * those variables GTK can't connect to the display server and the

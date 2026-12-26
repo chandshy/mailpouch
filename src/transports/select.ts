@@ -5,7 +5,7 @@
  * or HTTP (a long-lived remote/self-host daemon). The choice normally follows
  * `connection.remoteMode` in the config — but a single config can't serve both
  * a shared HTTP daemon AND a per-client stdio spawn. `MAILPOUCH_FORCE_STDIO`
- * lets a stdio MCP-client entry (e.g. Claude Code in `~/.claude.json`) force
+ * lets a local MCP client entry force
  * stdio for that spawn even when the global config has `remoteMode: true`, so
  * the two coexist without a duplicate config file.
  */

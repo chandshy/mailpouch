@@ -1,7 +1,7 @@
 # mailpouch — AI Agent Guide
 
 > **Read this before using any tools.** This document is written for AI agents
-> (Claude, GPT, Gemini, etc.) operating through the mailpouch server. It
+> operating through the Mailpouch server. It
 > covers discovery, the permission model, limits you must respect, and correct
 > error handling. Runtime MCP schemas are the canonical tool reference.
 
@@ -15,8 +15,8 @@ If mail tools are failing or you're not sure the server is set up, **call `setup
 |---|---|---|
 | `unconfigured` | No credentials on the machine | Ask the user to run `npx -y mailpouch setup --username <addr> --password-stdin` (the Proton **Bridge** password, not the login password) or `npx -y mailpouch-settings`. You cannot do this for them. |
 | `bridge-unreachable` | Proton Bridge isn't running | Ask the user to start the Proton Bridge app, signed in (IMAP `127.0.0.1:1143`, SMTP `127.0.0.1:1025`). |
-| `pending-approval` | **Expected on first connect** — you're registered but not yet approved | Ask the user to open `http://localhost:8766/#/agents` and click Approve, then retry. This is not an error; you cannot approve yourself. |
-| `ready` | Good to go | Call `get_connection_status` to confirm live auth, then use the tools below. |
+| `pending-approval` | **Expected on first connect** — you're registered but not yet approved | Ask the user to open `http://localhost:8766/#agents` and click Approve, then retry. This is not an error; you cannot approve yourself. |
+| `ready` | Good to go | Refresh `tools/list` and use only tools returned for this agent. |
 
 The MCP client config that launches this server (for the user's reference):
 
@@ -30,24 +30,18 @@ The MCP client config that launches this server (for the user's reference):
 
 You have access to a user's Proton Mail inbox via Proton Bridge (a local
 desktop app that decrypts their end-to-end encrypted email). The MCP server
-runs on the user's machine and connects to Bridge locally — but when you
-read emails through this server, the content is sent to your provider's API
-(e.g. Anthropic) for processing.
+runs on the user's machine. The AI client may send the message content it
+receives to its configured model provider for processing.
 
-Your access is **gated by a permission preset** set by the human. If a tool
-call is blocked, it means the human has not granted that level of access. You
-can ask them to change it in the settings UI, or you can use
-`request_permission_escalation` to request a temporary upgrade (they must approve it).
+**Your tool list is specific to your identity.** The user controls your starting
+permissions, tier and individual exceptions. Ask them to review access in
+Settings → Agents if you need a capability that is missing. Refresh `tools/list`
+after they make changes. Never try to call an unlisted tool.
 
-**You authenticate as your own client.** Over stdio (Claude Desktop and similar)
-the host spawns the server for you. Over HTTP every caller authenticates with
-OAuth — there is no shared bearer token. Interactive hosts self-register and the
-human Approves you in the Agents tab; until then your tool calls are denied even
-though your token is valid. If you are a **headless agent** (cron, CI, scheduled),
-the operator issues you a *service account* out-of-band and you log in with the
-OAuth `client_credentials` grant (your own `client_id` + `client_secret`) — that
-credential is pre-approved, so no interactive consent is needed. Either way you
-carry a distinct identity and your calls are individually gated and audited.
+Over stdio the host starts a local server. Interactive HTTP clients register
+through OAuth. Unattended clients use their own pre-approved service account,
+with its dedicated bearer token or an OAuth `client_credentials` exchange.
+Each identity has a separate grant and audit trail.
 
 **Never assume you have broad access.** Always start with read-only tools to
 understand context before attempting any action that modifies email state.
@@ -55,6 +49,9 @@ understand context before attempting any action that modifies email state.
 ---
 
 ## Permission presets
+
+These global defaults apply inside the selected tier. Per-agent blocks and
+explicit exceptions can change the result for your client.
 
 | Preset | What you can do |
 |---|---|
@@ -64,11 +61,9 @@ understand context before attempting any action that modifies email state.
 | `full` | All tools, no rate limits |
 | `custom` | Per-tool enablement and rate limits; any tool can be enabled or disabled individually |
 
-The current preset is enforced server-side — you cannot bypass it. `custom` is
-also a valid preset for the category surfaces below when the individual tools
-are enabled. If a tool
-returns `"Blocked: ..."`, the human needs to change the preset in the settings
-UI (`http://localhost:8766`) or approve an escalation request.
+Core is the default for new profiles and covers basic mail. Extended adds
+advanced features such as bulk actions and analytics. Deletion and server
+controls require Complete. Shared rate limits and confirmations still apply.
 
 ---
 
@@ -89,23 +84,19 @@ and may be shorter when optional integrations are not configured.
 | System and Bridge | Status, sync, logs, Bridge startup, server lifecycle |
 | SimpleLogin | Alias management; advertised only when configured |
 | Proton Pass | Vault reads and TOTP; advertised only when configured |
-| Escalation | Request and inspect a temporary permission upgrade |
+| Escalation | Request additional permissions for human review |
 
 Do not copy parameter names from prose or invent fields. Read the relevant
 runtime `inputSchema`, supply its exact names, and use returned IDs and cursors.
 
-Every client has its own identity and grant. HTTP uses OAuth; there is no shared
-bearer token. Interactive clients register and wait for approval. Headless
-clients use a pre-approved service account issued with `mailpouch agent issue`.
-
-A `Blocked:` result is policy, not a transient server failure. Do not retry it
-in a loop. Inform the user or request an escalation:
+A blocked call is a policy decision. Explain what you need to the user.
+For access within the current tier, you may submit an approval request.
 
 1. Call `request_permission_escalation` using its runtime schema and an honest,
    specific reason.
-2. Tell the user to approve or deny it in the Agents tab.
+2. Ask the user to review the proposal in Settings. Pending requests expire in five minutes.
 3. Poll `check_escalation_status` no more often than every 10–30 seconds.
-4. Continue only after `approved`; stop on `denied` or `expired`.
+4. After `approved`, refresh `tools/list`. Stop on `denied` or `expired`.
 
 ## Multi-account
 
@@ -182,7 +173,7 @@ on failure. Common patterns:
    involving `empty_trash` or folder deletion are not recoverable; server shutdown
    terminates your connection.
 
-5. **Be transparent about escalation.** When calling `request_escalation`,
+5. **Be transparent about escalation.** When calling `request_permission_escalation`,
    give the human a specific, honest reason. After submitting, clearly tell
    them what you're waiting for and how to approve it.
 

@@ -2,9 +2,8 @@
  * AsyncLocalStorage-backed carrier for the current request's caller
  * identity. The HTTP transport populates this on every authenticated
  * request; the tool dispatcher reads it to decide which grant to
- * consult and to tag audit rows. Stdio callers (the Claude Desktop
- * default) don't populate it — the dispatcher treats a missing context
- * as the local/trusted caller and bypasses the grant gate.
+ * consult and to tag audit rows. Stdio uses a separate local identity
+ * derived from the MCP handshake unless the operator opts into local trust.
  *
  * AsyncLocalStorage propagates through awaited async calls within the
  * same request, so the dispatcher can read the context without needing

@@ -1,15 +1,39 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   BRIDGE_E2E_STATUS_CONTEXT,
   BRIDGE_E2E_WAIVER_MARKER,
   REQUIRED_RELEASE_WORKFLOWS,
   classifyBridgeStatus,
+  postCommitStatus,
   releaseNotesWaiveBridgeE2E,
   requireSuccessfulBridgeStatus,
   requireSuccessfulWorkflowRun,
 } from "../scripts/lib/release-attestations.mjs";
+
+describe("Bridge status reporting", () => {
+  it("repeats the identical status after a dropped idle connection", async () => {
+    const request = { method: "POST", body: JSON.stringify({ state: "success" }) };
+    const send = vi.fn().mockRejectedValueOnce(new TypeError("fetch failed", { cause: { code: "UND_ERR_INFO" } }))
+      .mockResolvedValueOnce(new Response("{}"));
+    await postCommitStatus("https://example.invalid/status", request, send);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
+  });
+
+  it("propagates HTTP errors, unexpected failures and persistent connection failures", async () => {
+    const denied = vi.fn().mockResolvedValue(new Response("denied", { status: 403 }));
+    await expect(postCommitStatus("test", {}, denied)).rejects.toThrow("403");
+    expect(denied).toHaveBeenCalledTimes(1);
+    const failed = vi.fn().mockRejectedValue(new Error("failed"));
+    await expect(postCommitStatus("test", {}, failed)).rejects.toThrow("failed");
+    expect(failed).toHaveBeenCalledTimes(1);
+    const disconnected = vi.fn().mockRejectedValue(new TypeError("lost", { cause: { code: "ECONNRESET" } }));
+    await expect(postCommitStatus("test", {}, disconnected)).rejects.toThrow("lost");
+    expect(disconnected).toHaveBeenCalledTimes(2);
+  });
+});
 
 const SHA = "a".repeat(40);
 const OTHER_SHA = "b".repeat(40);

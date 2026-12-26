@@ -7,7 +7,7 @@
  *   • Choose a permission preset or configure per-tool access
  *   • Set per-tool rate limits
  *   • Test connectivity
- *   • View server status and the generated Claude Desktop config snippet
+ *   • View server status and the generated MCP client configuration
  *
  * The config is persisted to ~/.mailpouch.json (mode 0600).
  * The MCP server reads that file every 15 s, so changes take effect
@@ -19,7 +19,7 @@ import https from "https";
 import os from "os";
 import nodePath from "path";
 import { fileURLToPath } from "url";
-import { readFileSync, writeFileSync, renameSync, existsSync, statSync, chmodSync } from "fs";
+import { readFileSync, writeFileSync, renameSync, existsSync, statSync, chmodSync, mkdirSync } from "fs";
 import { spawn, spawnSync } from "child_process";
 import { Socket } from "net";
 import { randomBytes, timingSafeEqual } from "crypto";
@@ -58,6 +58,9 @@ import {
   PERMISSION_PRESETS,
   TOOL_CATEGORIES,
   toolsForTier,
+  isToolTier,
+  effectiveToolTier,
+  type ToolTier,
   type ServerConfig,
   type PermissionPreset,
   type ToolName,
@@ -86,7 +89,9 @@ import {
 } from "../accounts/registry.js";
 import { getAccountManager } from "../accounts/manager.js";
 import { accountIdentityFingerprint } from "../accounts/identity.js";
-import type { GrantConditions } from "../agents/types.js";
+import { AGENT_PRESETS, type AgentPreset, type GrantConditions, type ToolOverrides } from "../agents/types.js";
+import { parseToolOverrides } from "../agents/tool-access.js";
+import { isServiceAccountGrant } from "../agents/grant-store.js";
 import type { AccountSpecShape } from "../config/schema.js";
 import {
   disableAuxiliaryServices,
@@ -100,7 +105,7 @@ import { buildAccountsHtml } from "./tabs/accounts.js";
 import { buildAgentsHtml } from "./tabs/agents.js";
 import { buildStatusHtml } from "./tabs/status.js";
 import { buildLogsHtml } from "./tabs/logs.js";
-import { buildClaudeCodeEntry, claudeCodeConfigPath, claudeDesktopConfigPath } from "./client-config.js";
+import { buildMcpClientEntry, claudeCodeConfigPath, claudeDesktopConfigPath } from "./client-config.js";
 import { buildAllMcpClientTemplates } from "./mcp-clients.js";
 import { formatServiceAccountBearer } from "../agents/service-account-store.js";
 import { resetConfiguration } from "./reset.js";
@@ -202,6 +207,7 @@ const SECRET_PLACEHOLDER = "••••••••";
  * this request obtains the cross-process write lock.
  */
 interface SettingsConfigPatch {
+  toolTier?: ToolTier;
   connection?: Partial<ServerConfig["connection"]>;
   settingsPort?: number;
   requireDestructiveConfirm?: boolean;
@@ -248,6 +254,7 @@ function applySettingsConfigPatch(current: ServerConfig, patch: SettingsConfigPa
   if (patch.connection) {
     next.connection = { ...next.connection, ...patch.connection };
   }
+  if (patch.toolTier !== undefined) next.toolTier = patch.toolTier;
   if (patch.settingsPort !== undefined) next.settingsPort = patch.settingsPort;
   if (patch.requireDestructiveConfirm !== undefined) next.requireDestructiveConfirm = patch.requireDestructiveConfirm;
   if (patch.desktopNotificationsEnabled !== undefined) next.desktopNotificationsEnabled = patch.desktopNotificationsEnabled;
@@ -519,6 +526,27 @@ function bindGrantAccountIdentity(
   };
 }
 
+/** Interactive approvals and service credentials accept exactly the same policy. */
+function parseAgentPolicy(body: Record<string, unknown>):
+  | { preset: AgentPreset; toolTier?: ToolTier; toolOverrides?: ToolOverrides; conditions?: GrantConditions; note?: string }
+  | { error: string } {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return { error: "Expected an agent settings object." };
+  // Keep the safe default for older callers that omit the preset entirely.
+  const preset = body.preset === undefined ? "read_only" : body.preset;
+  if (typeof preset !== "string" || !AGENT_PRESETS.includes(preset as AgentPreset)) {
+    return { error: "Invalid agent preset. Choose one of " + AGENT_PRESETS.join(", ") + "." };
+  }
+  if (body.note !== undefined && typeof body.note !== "string") return { error: "Invalid note." };
+  if (body.toolTier !== undefined && !isToolTier(body.toolTier)) return { error: "Invalid agent tool tier." };
+  const restrictions = validateGrantConditions(body.conditions);
+  if (!restrictions.ok) return { error: restrictions.error };
+  const overrides = parseToolOverrides(body.toolOverrides);
+  if ("error" in overrides) return overrides;
+  const binding = bindGrantAccountIdentity(restrictions.conditions);
+  if ("error" in binding) return binding;
+  return { preset: preset as AgentPreset, toolTier: body.toolTier, ...overrides, ...binding, note: body.note };
+}
+
 /** Strip credential fields before sending config to the browser. */
 function safeConfig(cfg: ServerConfig): unknown {
   const hasPassword  = !!(cfg.connection.password || cfg.connection.passwordEncrypted);
@@ -529,6 +557,8 @@ function safeConfig(cfg: ServerConfig): unknown {
   const hasRemoteOauthAdmin = !!cfg.connection.remoteOauthAdminPassword;
   return {
     ...cfg,
+    effectiveToolTier: effectiveToolTier(cfg.toolTier),
+    toolTierOverride: isToolTier(process.env.MAILPOUCH_TIER) ? process.env.MAILPOUCH_TIER : undefined,
     credentialStorage: cfg.credentialStorage ?? "config",
     // Account credentials are stored separately from the legacy connection
     // mirror.  Redact them too, including config-fallback installations where
@@ -635,7 +665,7 @@ function buildAgentSetupJson(settingsPort = 8766) {
       installNote:
         "Install with `npm install -g <tarball-or-github-url>` so the `mailpouch` command is on PATH. The MCP client either spawns this binary as a subprocess (stdio transport) or POSTs JSON-RPC to its HTTP endpoint (http transport).",
       supportedEnvVars: {
-        MAILPOUCH_TIER: "core | extended | complete — selects which tools are surfaced via tools/list. Default: complete.",
+        MAILPOUCH_TIER: "core | extended | complete — forces one tool tier for discovery and calls. New profiles start with Core.",
         MAILPOUCH_CONFIG: "Override the config file path (default ~/.mailpouch.json with legacy-path fallback).",
       },
     },
@@ -643,13 +673,13 @@ function buildAgentSetupJson(settingsPort = 8766) {
       "Step 1 — Check that the `mailpouch` binary is on PATH (the operator installs it).",
       "Step 2 — Configure your MCP client to spawn it over stdio OR connect to its HTTP endpoint.",
       "Step 3 — Send `initialize` → wait for `serverInfo` → send `notifications/initialized`.",
-      "Step 4 — Send `tools/list` to discover the currently-exposed tool surface. Never assume the full 69-tool list is available — operator may have tiered it down or restricted it via per-agent grants.",
+      "Step 4 — Run `tools/list` to discover your tools. After the user approves or changes your access, list tools again.",
     ],
     transports: {
       stdio: {
-        when: "Preferred for single-user / local / desktop clients that can spawn child processes (Claude Desktop, Claude Code, Cline, Continue.dev, mcp-inspector, SDK-based Python/TypeScript clients).",
+        when: "Use for a local AI client that can start a subprocess.",
         how: "Spawn `mailpouch` as a subprocess. Send JSON-RPC messages as newline-terminated JSON on the child's stdin; read responses from its stdout. One message per line. Log output goes to stderr (ignore or capture separately).",
-        auth: "None required — the client trusts the binary because it spawned it. The binary reads its configuration (Bridge credentials, account list) from the operator's config file.",
+        auth: "Local clients normally need approval under Settings → Agents. Mailbox credentials stay with Mailpouch.",
       },
       http: {
         when: "Use when the client cannot spawn subprocesses (a web-based agent, a remote agent across machines, a multi-agent orchestrator). Operator must opt in by setting remoteMode=true in the mailpouch config.",
@@ -660,8 +690,9 @@ function buildAgentSetupJson(settingsPort = 8766) {
           modes: [
             "oauth-2.1 authorization_code — interactive agents (per-agent Approve/Deny)",
             "oauth-2.1 client_credentials — headless agents (pre-approved service accounts)",
+            "direct service-account bearer — one credential per pre-approved agent",
           ],
-          summary: "Every HTTP client authenticates as its OWN OAuth client. There is no shared bearer token — a token always resolves to a specific, gated, revocable agent identity.",
+          summary: "Each HTTP client uses its own OAuth identity or a dedicated service account. Its grant can be edited or revoked in Settings.",
           oauth21: {
             when: "Interactive agents: RFC 7591 DCR + RFC 8414/9728 metadata + PKCE S256 + RFC 8707 resource indicators. Consent is automatic; the only human gate is Approve/Deny in the Agents tab (no admin password).",
             flow: [
@@ -669,7 +700,7 @@ function buildAgentSetupJson(settingsPort = 8766) {
               "2. POST /register with your { redirect_uris, client_name } → get back { client_id }.",
               "3. Open /authorize?response_type=code&client_id=…&code_challenge=…&code_challenge_method=S256&resource=http://<host>:<port>/mcp&redirect_uri=… → auth code is issued automatically (302 back to redirect_uri).",
               "4. POST /token { grant_type=authorization_code, code, code_verifier, client_id, redirect_uri, resource=http://<host>:<port>/mcp } → access_token (24h TTL).",
-              "5. The operator Approves the agent in the Agents tab. Until then every tool call is denied (token is valid but inert).",
+              "5. The user approves the agent in the Agents tab. Until then, mailbox access is blocked.",
               "6. Send MCP requests with Authorization: Bearer <access_token>. The server validates the `resource` binding on every call.",
             ],
           },
@@ -686,6 +717,8 @@ function buildAgentSetupJson(settingsPort = 8766) {
       },
     },
     clientConfig: {
+      stdio: { mcpServers: { mailpouch: { command: "mailpouch", env: { MAILPOUCH_FORCE_STDIO: "1" } } } },
+      http: { mcpServers: { mailpouch: { type: "http", url: "http://127.0.0.1:8788/mcp" } } },
       claudeDesktop: {
         path: "~/Library/Application Support/Claude/claude_desktop_config.json  (macOS)\n%APPDATA%\\Claude\\claude_desktop_config.json  (Windows)\n~/.config/Claude/claude_desktop_config.json  (Linux)",
         snippet: {
@@ -693,13 +726,13 @@ function buildAgentSetupJson(settingsPort = 8766) {
         },
       },
       claudeCode: {
-        path: "Project-level: .mcp.json in the repo root, or ~/.claude.json for user-scoped. The Settings UI / wizard can write this for you (Connect a client → Write to Claude Code).",
+        path: "Project-level: .mcp.json in the repo root, or ~/.claude.json for user-scoped. Choose your app under Write directly to a supported app in Setup.",
         snippet: {
           // stdio: forces stdio even when the server config has remoteMode:true.
           mcpServers: { mailpouch: { type: "stdio", command: "mailpouch", env: { MAILPOUCH_FORCE_STDIO: "1" } } },
         },
         snippetHttp: {
-          // http: connect to the shared daemon (needs remoteMode + remoteOauthEnabled + a running daemon; Claude Code handles OAuth, then Approve in the Agents tab).
+          // http: connect to the shared daemon (needs remoteMode + remoteOauthEnabled + a running daemon; the user approves the client in the Agents tab).
           mcpServers: { mailpouch: { type: "http", url: "http://127.0.0.1:8788/mcp" } },
         },
       },
@@ -745,7 +778,7 @@ function buildAgentSetupJson(settingsPort = 8766) {
       toolCount: completeToolCount,
       categories: Object.keys(TOOL_CATEGORIES),
       tiers: ["core", "extended", "complete"],
-      defaultTier: "complete",
+      defaultTier: "core",
       resources: { supported: true, description: "Server exposes resources describing mail-account state (read-only URIs)." },
       prompts: { supported: true, description: "Pre-canned prompts like draft_in_my_voice, triage_inbox, compose_reply — consult prompts/list." },
       elicitation: { supported: true, description: "Server may request user confirmation mid-call for destructive operations. Clients that don't support elicitation fall back to { confirmed: true } on the call args." },
@@ -757,17 +790,16 @@ function buildAgentSetupJson(settingsPort = 8766) {
       discovery: "The list of configured accounts is not exposed as a tool (operator's decision for privacy). Ask the user to set the default in the settings UI, or pass account_id on every call.",
     },
     firstCallAdvice:
-      `Before invoking tools, call tools/list to discover the currently-exposed surface. Default tier is \`complete\` (up to ${completeToolCount} tools; optional integrations are omitted until configured), but operators can restrict to \`core\` (${coreToolCount}) or \`extended\` (${extendedToolCount}) via MAILPOUCH_TIER. Per-agent grants can further narrow the surface or impose folder allowlists / IP pins / rate limits. If a tool you expected is missing, ask the user to adjust the grant — don't assume it's a bug.`,
+      `Call tools/list to see the tools available to this agent. New profiles start with Core (up to ${coreToolCount} tools). Extended (up to ${extendedToolCount}) adds advanced features. Complete (up to ${completeToolCount}) adds deletion and server controls. The user can configure individual exceptions in Settings → Agents. Refresh tools/list after an approval. Only listed, configured tools are available.`,
     humanControls: {
       settingsUi: `http://localhost:${settingsPort}`,
-      description: "The operator uses this UI to approve your agent, set conditions (expiry, folder allowlist, IP pins, per-tool rate limits, account scope), and revoke access. Every tool call you make is audit-logged (hashed-args, never values). Your audit trail is visible to them.",
+      description: "The user can approve you with global defaults, allow or block tools just for you, set expiry, folders, IPs, hourly limits and account scope, or revoke access. Every tool call you make is audit-logged (hashed-args, never values). Your audit trail is visible to them.",
     },
   };
 }
 
 function buildAgentSetupHtml(settingsPort = 8766): string {
   const data = buildAgentSetupJson(settingsPort);
-  const jsonPretty = JSON.stringify(data, null, 2);
   const clients = data.clientConfig;
   const snip = (o: unknown) => escapeHtml(JSON.stringify(o, null, 2));
   return `<!DOCTYPE html>
@@ -814,7 +846,7 @@ footer { color: #7c78a8; margin-top: 36px; font-size: 12px; font-family: system-
 <body>
 
 <h1>mailpouch — Agent Integration Reference</h1>
-<p class="lede">A single-page, copy-paste-ready guide for connecting any MCP client (not just Claude) to mailpouch. Humans share this URL with their agent.</p>
+<p class="lede">Connect your AI client to Mailpouch over MCP. Choose a transport, then review the client’s permissions in Settings → Agents.</p>
 <p><span class="pill">For AI agents</span> <span class="pill">noindex</span> <span class="pill">HTML + JSON</span> <span class="pill">v${escapeHtml(data.version)}</span></p>
 
 <h2>What this is</h2>
@@ -851,18 +883,16 @@ ${data.transports.http.auth.clientCredentials.flow.map(s => `  <li>${escapeHtml(
 </ol>
 <p><strong>Rate limits:</strong> ${escapeHtml(data.transports.http.rateLimits)}</p>
 
-<h2>Client config — pick your client</h2>
-
+<h2>AI client configuration</h2>
+<p>For clients that use <code>mcpServers</code>, merge one example into your MCP settings. For other clients use the equivalent command or server URL.</p>
 <div class="card">
-  <h3>Claude Desktop</h3>
-  <p class="note">Config path: <code>${escapeHtml(clients.claudeDesktop.path)}</code></p>
-  <pre>${snip(clients.claudeDesktop.snippet)}</pre>
+  <h3>Local client (stdio)</h3>
+  <pre>${snip(clients.stdio)}</pre>
 </div>
-
 <div class="card">
-  <h3>Claude Code (CLI)</h3>
-  <p class="note">Config path: <code>${escapeHtml(clients.claudeCode.path)}</code></p>
-  <pre>${snip(clients.claudeCode.snippet)}</pre>
+  <h3>Shared server (HTTP)</h3>
+  <p class="note">Use the address of your running daemon. This example uses the default local endpoint.</p>
+  <pre>${snip(clients.http)}</pre>
 </div>
 
 <div class="card">
@@ -920,8 +950,7 @@ elicitation: ${data.capabilities.elicitation.supported}    — ${escapeHtml(data
 <p>The human running this server sees you in their <a href="${escapeHtml(data.humanControls.settingsUi)}">settings UI</a>. ${escapeHtml(data.humanControls.description)}</p>
 
 <h2>Machine-readable payload</h2>
-<p>Same data as JSON: <a href="/agent-setup.json"><code>/agent-setup.json</code></a>, or send <code>Accept: application/json</code> to this URL.</p>
-<pre>${escapeHtml(jsonPretty)}</pre>
+<p>For client-specific examples, open <a href="/agent-setup.json"><code>/agent-setup.json</code></a> or request <code>application/json</code> from this URL.</p>
 
 <footer>
 mailpouch v${escapeHtml(data.version)} · served from the local settings server · noindex · not internet-indexed
@@ -1222,6 +1251,9 @@ export function createSettingsServer(secOpts: ServerSecurityOptions): http.Serve
         if (!requireCsrf(req, res)) return;
         let body: Record<string, unknown>;
         try { body = JSON.parse(await readBodySafe(req)) as Record<string, unknown>; } catch { json(res, 400, { error: "Request body must be valid JSON." }); return; }
+        if (!body || typeof body !== "object" || Array.isArray(body)) {
+          json(res, 400, { error: "Request body must be a settings object." }); return;
+        }
         const expectedResetGeneration = parseConfigResetGeneration(body.configResetGeneration);
         if (expectedResetGeneration === null) {
           json(res, 400, { error: "Invalid configResetGeneration: must be a non-negative safe integer." }); return;
@@ -1230,6 +1262,12 @@ export function createSettingsServer(secOpts: ServerSecurityOptions): http.Serve
         // write lock.  Do not load or mutate config here: another request may
         // reset or update it while this request is queued.
         const configPatch: SettingsConfigPatch = {};
+        if (body.toolTier !== undefined) {
+          if (!isToolTier(body.toolTier)) {
+            json(res, 400, { error: "Choose Core, Extended or Complete for Tool Tier." }); return;
+          }
+          configPatch.toolTier = body.toolTier;
+        }
         let activeAccountPatch: Partial<AccountSpecShape> | undefined;
         let auxiliaryCredentialPatch: {
           simpleloginApiKey?: string;
@@ -2213,6 +2251,11 @@ export function createSettingsServer(secOpts: ServerSecurityOptions): http.Serve
           return;
         }
 
+        if (result.clientId) {
+          json(res, 200, { ok: true, clientId: result.clientId });
+          return;
+        }
+
         const permissions = buildPermissions(result.targetPreset);
         await saveSettingsConfigPatch({
           permissions: { preset: permissions.preset, tools: permissions.tools },
@@ -2323,15 +2366,13 @@ export function createSettingsServer(secOpts: ServerSecurityOptions): http.Serve
         if (method === "GET" && path === "/api/agents") {
           const statusFilter = url.searchParams.get("status") as
             | "pending" | "active" | "revoked" | "expired" | null;
-          const list = statusFilter
-            ? grants.list({ status: statusFilter })
-            : grants.list();
-          // Tag grants backed by a service account so the UI routes revoke to
-          // the service-account endpoint (which also deletes the credential —
-          // a grant-only revoke would be re-activated on the next restart).
-          const sa = getServiceAccountStore();
-          const tagged = list.map(g => ({ ...g, isServiceAccount: !!sa?.get(g.clientId) }));
-          json(res, 200, { grants: tagged });
+          const list = grants.list({ status: statusFilter ?? undefined, fresh: true });
+          const tagged = list.map(g => ({ ...g, isServiceAccount: isServiceAccountGrant(g) }));
+          // Return the saved defaults alongside the grants. Unsaved changes in
+          // the global Permissions tab must not change the policy preview.
+          const { permissions, toolTier } = loadConfig() ?? defaultConfig();
+          json(res, 200, { grants: tagged, permissions, toolTier: effectiveToolTier(toolTier),
+            tierOverride: isToolTier(process.env.MAILPOUCH_TIER) ? process.env.MAILPOUCH_TIER : undefined });
           return;
         }
 
@@ -2357,37 +2398,19 @@ export function createSettingsServer(secOpts: ServerSecurityOptions): http.Serve
           try { body = JSON.parse(await readBodySafe(req)) as Record<string, unknown>; }
           catch { json(res, 400, { error: "Request body must be valid JSON." }); return; }
 
+          const policy = parseAgentPolicy(body);
+          if ("error" in policy) { json(res, 400, policy); return; }
           const name = typeof body.name === "string" ? body.name.trim() : "";
           if (!name) { json(res, 400, { error: "name is required." }); return; }
-          const presets = new Set(["full", "read_only", "supervised", "send_only", "custom"]);
-          const preset = String(body.preset ?? "read_only");
-          if (!presets.has(preset)) {
-            json(res, 400, { error: `Invalid preset '${preset}'. Must be one of: ${[...presets].join(", ")}.` });
-            return;
-          }
-          // Access-control input is all-or-nothing: dropping one malformed
-          // restriction would silently issue a broader credential. Bind an
-          // account-scoped grant to the mailbox identity that exists now.
-          const parsedConditions = validateGrantConditions(body.conditions);
-          if (!parsedConditions.ok) {
-            json(res, 400, { error: parsedConditions.error }); return;
-          }
-          const boundConditions = bindGrantAccountIdentity(parsedConditions.conditions);
-          if ("error" in boundConditions) {
-            json(res, 400, { error: boundConditions.error }); return;
-          }
-          const conditions = boundConditions.conditions;
-
-          const { account, clientSecret } = sa.issue({
-            name,
-            preset: preset as "full" | "read_only" | "supervised" | "send_only" | "custom",
-            conditions,
-          });
+          const { account, clientSecret } = sa.issue({ name, ...policy });
           grants.ensureActiveServiceGrant({
             clientId: account.clientId,
             clientName: account.clientName,
             preset: account.preset,
+            toolTier: account.toolTier,
+            toolOverrides: account.toolOverrides,
             conditions: account.conditions,
+            note: policy.note,
           });
           // clientSecret and bearerToken are returned ONCE here and never persisted in plaintext.
           const cn = (loadConfig() ?? defaultConfig()).connection;
@@ -2450,46 +2473,22 @@ export function createSettingsServer(secOpts: ServerSecurityOptions): http.Serve
           try { body = JSON.parse(await readBodySafe(req)) as Record<string, unknown>; }
           catch { json(res, 400, { error: "Request body must be valid JSON." }); return; }
 
-          const presets = new Set(["full", "read_only", "supervised", "send_only", "custom"]);
-          const preset = String(body.preset ?? "read_only");
-          if (!presets.has(preset)) {
-            json(res, 400, { error: `Invalid preset '${preset}'. Must be one of: ${[...presets].join(", ")}.` });
+          const policy = parseAgentPolicy(body);
+          if ("error" in policy) { json(res, 400, policy); return; }
+          const { expectedStatus, expectedApprovedAt } = body;
+          if (expectedStatus !== undefined && expectedStatus !== "pending" && expectedStatus !== "active"
+            && expectedStatus !== "revoked" && expectedStatus !== "expired") {
+            json(res, 400, { error: "Invalid grant status." }); return;
+          }
+          if (expectedApprovedAt !== undefined && expectedApprovedAt !== null && typeof expectedApprovedAt !== "string") {
+            json(res, 400, { error: "Invalid grant revision." }); return;
+          }
+          const grant = grants.approve({ clientId, ...policy, expectedStatus, expectedApprovedAt });
+          if (!grant) {
+            if (!grants.get(clientId)) { json(res, 404, { error: "No grant record for that clientId." }); return; }
+            json(res, 409, { error: "This agent changed while you were editing. Close the editor and reopen the latest settings." });
             return;
           }
-          // Sanitize toolOverrides: only known tool names → boolean. Drops
-          // unknown keys and prototype-pollution keys (__proto__, etc.).
-          const knownTools = new Set<string>(ALL_TOOLS as unknown as string[]);
-          let toolOverrides: Partial<Record<ToolName, boolean>> | undefined;
-          if (body.toolOverrides && typeof body.toolOverrides === "object" && !Array.isArray(body.toolOverrides)) {
-            const out: Record<string, boolean> = {};
-            for (const [k, v] of Object.entries(body.toolOverrides as Record<string, unknown>)) {
-              if (knownTools.has(k) && typeof v === "boolean") out[k] = v;
-            }
-            toolOverrides = out as Partial<Record<ToolName, boolean>>;
-          }
-
-          // Reject malformed restrictions instead of silently dropping them:
-          // an invalid folder/account/cap must never become unrestricted
-          // authority. Account bindings also capture the current mailbox
-          // identity so a same-ID registry repoint requires reapproval.
-          const parsedConditions = validateGrantConditions(body.conditions);
-          if (!parsedConditions.ok) {
-            json(res, 400, { error: parsedConditions.error }); return;
-          }
-          const boundConditions = bindGrantAccountIdentity(parsedConditions.conditions);
-          if ("error" in boundConditions) {
-            json(res, 400, { error: boundConditions.error }); return;
-          }
-          const conditions = boundConditions.conditions;
-
-          const grant = grants.approve({
-            clientId,
-            preset: preset as "full" | "read_only" | "supervised" | "send_only" | "custom",
-            toolOverrides,
-            conditions,
-            note: typeof body.note === "string" ? body.note : undefined,
-          });
-          if (!grant) { json(res, 404, { error: "No grant record for that clientId." }); return; }
           json(res, 200, { grant });
           return;
         }
@@ -2711,10 +2710,9 @@ export function createSettingsServer(secOpts: ServerSecurityOptions): http.Serve
             }
           }
 
-          // Daemon-aware: when remoteMode is on, this writes the HTTP entry (a
-          // stdio entry would collide with the shared daemon's singleton and
-          // fail to start); otherwise a stdio entry with MAILPOUCH_FORCE_STDIO.
-          const built = buildClaudeCodeEntry(_moduleDir, "stdio");
+          const request = await readBodySafe(req);
+          const transport = request && JSON.parse(request)?.transport === "http" ? "http" : "stdio";
+          const built = buildMcpClientEntry(_moduleDir, transport);
 
           if (!existing.mcpServers || typeof existing.mcpServers !== "object") {
             existing.mcpServers = {};
@@ -2727,6 +2725,7 @@ export function createSettingsServer(secOpts: ServerSecurityOptions): http.Serve
           // would silently widen a user's hardened 0600 config to 0644 and
           // expose someone else's secrets. Match the 0600 hygiene used by the
           // write-claude-code sibling and by config/loader.ts.
+          mkdirSync(nodePath.dirname(claudeConfigPath), { recursive: true, mode: 0o700 });
           const tmpPath = claudeConfigPath + ".tmp." + randomBytes(6).toString("hex");
           writeFileSync(tmpPath, JSON.stringify(existing, null, 2), { encoding: "utf8", mode: 0o600 });
           renameSync(tmpPath, claudeConfigPath);
@@ -2789,7 +2788,7 @@ export function createSettingsServer(secOpts: ServerSecurityOptions): http.Serve
             }
           }
 
-          const built = buildClaudeCodeEntry(_moduleDir, transport);
+          const built = buildMcpClientEntry(_moduleDir, transport);
           if (!existing.mcpServers || typeof existing.mcpServers !== "object" || Array.isArray(existing.mcpServers)) {
             existing.mcpServers = {};
           }

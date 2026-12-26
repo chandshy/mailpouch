@@ -328,7 +328,7 @@ export class OAuthHandlers {
     // XPORT-002 (audit 2026-05-28): the DCR endpoint is public and
     // unauthenticated, so client_name is fully attacker-controlled. An
     // attacker who can reach the OAuth endpoints (the whole point of
-    // remote mode) registers a client called "Claude Desktop" or
+    // remote mode) registers a client called "AI Assistant" or
     // "mailpouch internal" and a redirect_uri of "https://attacker..." —
     // the consent screen then renders that familiar name and a human
     // admin types the admin password. Length-cap + strip control chars

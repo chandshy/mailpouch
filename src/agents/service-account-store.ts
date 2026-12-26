@@ -19,8 +19,9 @@
 
 import { readFileSync, existsSync } from "fs";
 import { randomBytes, randomUUID, createHash } from "crypto";
-import type { GrantConditions } from "./types.js";
-import type { PermissionPreset } from "../config/schema.js";
+import { AGENT_PRESETS, type AgentPreset, type GrantConditions, type ToolOverrides } from "./types.js";
+import { isToolTier, type ToolTier } from "../config/schema.js";
+import { validStoredOverrides } from "./tool-access.js";
 import { constantTimeEqual } from "../utils/crypto.js";
 import { logger } from "../utils/logger.js";
 import { withFileLock } from "../utils/file-lock.js";
@@ -36,7 +37,9 @@ export interface ServiceAccount {
   /** hex random salt mixed into secretHash. */
   secretSalt: string;
   /** Permission preset the issued grant is approved at. */
-  preset: PermissionPreset;
+  preset: AgentPreset;
+  toolTier?: ToolTier;
+  toolOverrides?: ToolOverrides;
   /** Optional grant conditions (folder allowlist, expiry, ip pins, …). */
   conditions?: GrantConditions;
   /** ISO-8601 issuance time. */
@@ -52,7 +55,9 @@ export interface IssuedServiceAccount {
 
 export interface IssueArgs {
   name: string;
-  preset: PermissionPreset;
+  preset: AgentPreset;
+  toolTier?: ToolTier;
+  toolOverrides?: ToolOverrides;
   conditions?: GrantConditions;
 }
 
@@ -67,7 +72,7 @@ export type ServiceAccountAuthorizationSnapshot =
   | { kind: "missing" }
   | { kind: "unavailable" };
 
-const SERVICE_ACCOUNT_PRESETS = new Set<PermissionPreset>(["full", "read_only", "supervised", "send_only", "custom"]);
+const SERVICE_ACCOUNT_PRESETS = new Set<AgentPreset>(AGENT_PRESETS);
 
 /** hex SHA-256 of salt+secret — the value persisted and compared against. */
 function hashSecret(salt: string, secret: string): string {
@@ -145,6 +150,8 @@ export class ServiceAccountStore {
         secretHash: hashSecret(secretSalt, clientSecret),
         secretSalt,
         preset: args.preset,
+        toolTier: args.toolTier,
+        toolOverrides: args.toolOverrides,
         // Defend the programmatic/CLI issuance path too. Persisted legacy
         // records are intentionally left untouched on load so GrantManager can
         // fail closed on malformed caps rather than silently dropping them.
@@ -276,9 +283,10 @@ function isValidAuthorizationAccount(value: unknown): value is ServiceAccount {
   if (typeof value.clientName !== "string") return false;
   if (typeof value.secretHash !== "string" || !/^[a-f0-9]{64}$/i.test(value.secretHash)) return false;
   if (typeof value.secretSalt !== "string" || !/^[a-f0-9]{32}$/i.test(value.secretSalt)) return false;
-  if (typeof value.preset !== "string" || !SERVICE_ACCOUNT_PRESETS.has(value.preset as PermissionPreset)) return false;
+  if (value.toolTier !== undefined && !isToolTier(value.toolTier)) return false;
+  if (typeof value.preset !== "string" || !SERVICE_ACCOUNT_PRESETS.has(value.preset as AgentPreset)) return false;
   if (typeof value.createdAt !== "string" || !value.createdAt) return false;
-  return validConditions(value.conditions);
+  return validStoredOverrides(value.toolOverrides) && validConditions(value.conditions);
 }
 
 function validConditions(value: unknown): boolean {

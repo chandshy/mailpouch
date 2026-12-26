@@ -38,7 +38,7 @@ export interface McpClientEntry {
  * Build a host-client registration. A shared daemon cannot coexist with a
  * second stdio process, so remote mode deliberately coerces stdio to HTTP.
  */
-export function buildClaudeCodeEntry(moduleDir: string, transport: "stdio" | "http"): McpClientEntry {
+export function buildMcpClientEntry(moduleDir: string, transport: "stdio" | "http"): McpClientEntry {
   const cn = (loadConfig() ?? defaultConfig()).connection;
   const daemonMode = !!cn?.remoteMode;
   const coercedToHttp = transport === "stdio" && daemonMode;
@@ -46,10 +46,12 @@ export function buildClaudeCodeEntry(moduleDir: string, transport: "stdio" | "ht
 
   if (effective === "http") {
     const scheme = cn?.remoteTlsCertPath && cn?.remoteTlsKeyPath ? "https" : "http";
-    const host = cn?.remoteHost || "127.0.0.1";
+    const raw = cn?.remoteHost || "127.0.0.1";
+    const host = raw === "0.0.0.0" || raw === "::" ? "127.0.0.1" : raw;
+    const address = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
     const port = cn?.remotePort ?? 8788;
     const mcpPath = cn?.remotePath || "/mcp";
-    const entry = { type: "http", url: `${scheme}://${host}:${port}${mcpPath}` };
+    const entry = { type: "http", url: `${scheme}://${address}:${port}${mcpPath}` };
     const warning = coercedToHttp
       ? "A shared mailpouch daemon is configured (remoteMode), so the app connects over HTTP — a per-computer (stdio) entry would conflict with the daemon and fail to start."
       : (!cn?.remoteMode || !cn?.remoteOauthEnabled)

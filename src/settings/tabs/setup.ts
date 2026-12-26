@@ -1,4 +1,6 @@
 // src/settings/tabs/setup.ts
+import { clientInstallHtml } from "../client-install.js";
+
 export interface SetupParams {
   safeConfigPath: string;
   certBrowsePlaceholderAttr: string;
@@ -208,9 +210,9 @@ export function buildSetupHtml(p: SetupParams): string {
       </fieldset>
     </div>
 
-    <div class="card" style="margin-top:16px">
-      <div class="card-title">Optional Integrations</div>
-      <div class="card-desc">Configure SimpleLogin alias management and Proton Pass credential access. Leave a secret blank to keep its saved value; use Clear and save to disable it.</div>
+    <details id="optional-integrations" class="card" style="margin-top:16px">
+      <summary class="card-title">Optional integrations</summary>
+      <div class="card-desc">Configure SimpleLogin and Proton Pass for agents with Extended access or individual exceptions. Leave a secret blank to keep it. Choose Clear and save to disable the integration.</div>
       <fieldset style="border:none;padding:0;margin:0">
         <legend style="font-size:13px;font-weight:600;color:var(--muted);margin-bottom:8px">SimpleLogin</legend>
         <div class="field">
@@ -242,11 +244,11 @@ export function buildSetupHtml(p: SetupParams): string {
           <div class="hint">Only set if pass-cli is not on your PATH. <a href="https://github.com/protonpass/pass-cli" target="_blank" rel="noopener" style="color:var(--primary)">Install pass-cli ↗</a></div>
         </div>
       </fieldset>
-    </div>
+    </details>
 
     <div class="card" style="margin-top:16px">
-      <div class="card-title">Connect an app</div>
-      <div class="card-desc">Add mailpouch to an app like Claude Code or Claude Desktop. Pick how it should connect, then click a button to set it up for you.</div>
+      <div class="card-title">Connect an AI client</div>
+      <div class="card-desc">Choose how your app connects. Copy the example into its MCP settings and adapt the format if needed. After connecting, review access in Agents.</div>
       <div id="cc-daemon-note" style="display:none;margin:0 0 10px;padding:8px 10px;background:var(--surface2);border:1px solid var(--border);border-radius:6px;font-size:13px;color:var(--muted)">A shared mailpouch is running, so apps connect to it. The "just this computer" option is off because it would conflict with the shared one.</div>
       <fieldset style="border:none;padding:0;margin:0">
         <label id="cc-stdio-label" style="display:block;margin-bottom:8px">
@@ -262,11 +264,9 @@ export function buildSetupHtml(p: SetupParams): string {
       </fieldset>
       <pre id="cc-snippet" style="margin-top:12px;padding:10px;background:var(--surface2);border:1px solid var(--border);border-radius:6px;font-size:12px;overflow:auto"></pre>
       <div class="actions" style="margin-top:8px">
-        <button class="btn btn-primary" data-action="writeClaudeCode">Set up Claude Code</button>
-        <button class="btn btn-ghost"   data-action="writeClaudeDesktopFromSetup">Set up Claude Desktop</button>
-        <button class="btn btn-ghost"   data-action="copyClientSnippet">Copy setup text</button>
-        <span id="cc-result" style="align-self:center;font-size:13px;color:var(--muted)"></span>
+        <button class="btn btn-primary" data-action="copyClientSnippet">Copy configuration</button>
       </div>
+      ${clientInstallHtml("cc")}
     </div>
 
     <div class="actions">

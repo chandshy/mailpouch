@@ -42,6 +42,7 @@ export interface SetupStatusInput {
   configError?: boolean;
   /** Per-agent grant state for the calling client, when the agent gate is active. */
   grant?: { status: AgentGrantStatus; clientName?: string };
+  showConnectionTool?: boolean;
 }
 
 export interface SetupStatusResult {
@@ -130,8 +131,9 @@ export function computeSetupStatus(input: SetupStatusInput): SetupStatusResult {
   } else {
     state = "ready";
     nextStep =
-      "Setup looks good. Call get_connection_status to confirm live IMAP/SMTP authentication, " +
-      "then use the mail tools." +
+      (input.showConnectionTool === false
+        ? "Setup looks good. Refresh tools/list to see the tools available to you."
+        : "Setup looks good. Call get_connection_status to confirm live IMAP/SMTP authentication, then use the mail tools.") +
       (insecureTls
         ? " (Warning: TLS validation is disabled — set a Bridge TLS certificate path in Settings for a secure connection.)"
         : "");
@@ -199,6 +201,7 @@ export function probeTcp(host: string, port: number, timeoutMs = 1000): Promise<
 export interface GatherSetupStatusOptions {
   /** Calling agent's grant state, when the per-agent gate is active. */
   grant?: { status: AgentGrantStatus; clientName?: string };
+  showConnectionTool?: boolean;
   /** Injectable TCP probe (tests). Defaults to {@link probeTcp}. */
   probe?: (host: string, port: number, timeoutMs?: number) => Promise<boolean>;
 }
@@ -249,5 +252,6 @@ export async function gatherSetupStatus(opts: GatherSetupStatusOptions = {}): Pr
     settingsPort: cfg?.settingsPort ?? 8766,
     configError,
     grant: opts.grant,
+    showConnectionTool: opts.showConnectionTool,
   });
 }

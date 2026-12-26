@@ -242,7 +242,7 @@ export const defsEarly: ToolDef[] = [
     name: "get_emails_by_label",
     title: "Get Emails by Label",
     description:
-      "Legacy convenience wrapper for get_emails with folder set to Labels/<label>. Prefer get_emails when you need the canonical pagination and summaryOnly options.",
+      "List messages with the specified label. For pagination and summaryOnly options, use get_emails with folder set to Labels/<label>.",
     annotations: { readOnlyHint: true, openWorldHint: true },
     inputSchema: {
       type: "object",

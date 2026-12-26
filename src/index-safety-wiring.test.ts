@@ -24,9 +24,9 @@ describe("production safety wiring", () => {
   it("re-reads the global preset after the destructive-confirm await, not just the grant", () => {
     // The final pre-dispatch check must consume a freshly-read preset...
     expect(source).toMatch(
-      /const finalPreset = \(loadConfig\(\) \?\? defaultConfig\(\)\)\.permissions\.preset;/,
+      /const finalConfig = loadConfig\(\) \?\? defaultConfig\(\);/,
     );
-    expect(source).toMatch(/globalPreset: finalPreset,\n\s*\}, \{ snapshot: grantSnapshot \}\)/);
+    expect(source).toMatch(/globalPreset: finalConfig\.permissions\.preset,\n\s*globalPermissions: finalConfig\.permissions,\n\s*globalTier: finalConfig\.toolTier,\n\s*\}, \{ snapshot: grantSnapshot \}\)/);
     // ...and must NOT fall back to the value captured before the await.
     expect(source).not.toMatch(/globalPreset,\n\s*\}, \{ snapshot: grantSnapshot \}\)/);
   });
@@ -42,7 +42,7 @@ describe("production safety wiring", () => {
     // No handshake-only cached caller: a skipped notifications/initialized or a
     // failed registration must not leave the gate with an undefined caller.
     expect(source).not.toMatch(/_stdioCaller/);
-    expect(source.match(/currentCaller\(\) \?\? localCaller\(\)/g)).toHaveLength(4);
+    expect(source.match(/currentCaller\(\) \?\? localCaller\(\)/g)).toHaveLength(6);
     const body = source.slice(source.indexOf("function localCaller()"), source.indexOf("server.oninitialized"));
     expect(body).toMatch(/if \(!agentGrants\.get\(clientId\)\) agentGrants\.createPending/);
     // Registration failure must still return the identity (gate then denies: no grant).
@@ -52,7 +52,7 @@ describe("production safety wiring", () => {
   it("resources/prompts apply the global permission preset even for a trusted local caller", () => {
     const start = source.indexOf("function requireReadSurfaceAccess(");
     const body = source.slice(start, source.indexOf("const grantSnapshot = grantManager.getAuthorizationSnapshot(caller.clientId);", start));
-    expect(body).toMatch(/if \(!caller\) \{[\s\S]*permissions\.check\(tool\)[\s\S]*return \{ accountId: activeAccountId, accountIdentity, services \};/);
+    expect(body).toMatch(/if \(!caller\) \{[\s\S]*permissions\.check\(tool, config\.permissions, undefined, config\.toolTier, args\)[\s\S]*return \{ accountId: activeAccountId, accountIdentity, services \};/);
   });
 
   it("the native approval dialog only decides grants that are still pending", () => {

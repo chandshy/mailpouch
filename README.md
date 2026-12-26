@@ -1,15 +1,11 @@
 # mailpouch
 
-`mailpouch` is an MCP server that gives AI agents a typed, permission-gated, audit-logged tool surface over private-mail providers — Proton Mail (via Proton Bridge) and plain IMAP.
+Mailpouch connects AI agents to Proton Mail through Proton Bridge or to an IMAP mailbox. It runs on your machine. Mailbox credentials stay with Mailpouch. Messages returned to an AI client may be sent to its model provider.
 
-The pitch in one line: if you picked Proton Mail because you didn't want a third party reading your inbox, you don't suddenly want to hand a chatbot OAuth access to that same inbox so it can triage on your behalf. The usual "connect your email" integrations route everything through someone else's servers and ask for blanket scopes. Hand-rolled IMAP inside the agent is worse — no permission boundary, no audit trail, and the model holds your credentials in its context window. Neither option respects why you chose the provider in the first place.
-
-`mailpouch` runs locally and speaks to Proton Bridge over a TLS socket on your own machine; nothing leaves the box unless you asked it to. Up to 86 tools (83 canonical plus 3 meta-tools) cover reading, sending, drafts, folders, search, analytics, optional aliases and Proton Pass, plus system control. Tool tiers and capability-aware listing keep unconfigured companion tools out of an agent's context. Every connecting client gets its own grant with folder allowlists, IP pins, per-tool rate caps, expiry, and account binding — all hashed-args in the audit log, never the values. Delete, trash, spam, alias removal, and sensitive Pass retrieval round-trip through MCP elicitation for human confirmation before they execute.
-
-It is real because the primitives are real: OAuth 2.1 with PKCE S256, RFC 7591 dynamic client registration, RFC 8707 resource indicators, RFC 9728 protected-resource metadata, and an OAuth `client_credentials` grant so headless agents authenticate too — every agent gets its own gated, revocable identity. Credentials live in the OS keychain. A local FTS5 index with BM25 ranking handles phrase, boolean, prefix, and column-filter queries so your search terms never leave your laptop. Desktop notifications use native `osascript` / `notify-send` / `powershell.exe` with no added dependency; webhook dispatch auto-detects CloudEvents 1.0, Slack, or Discord, signs with HMAC, and retries with eight-attempt exponential backoff. So how do you point it at your Bridge install and wire up a client?
+Choose what each agent can see and do. Start with basic read-only email, give one agent permission to archive messages, or let a second run analytics. Changes apply without restarting Mailpouch. Each client has a separate approval and audit trail.
 
 [![CI](https://github.com/chandshy/mailpouch/actions/workflows/ci.yml/badge.svg)](https://github.com/chandshy/mailpouch/actions/workflows/ci.yml)
-[![npm version](https://img.shields.io/badge/npm-v4.1.0-blue.svg)](https://www.npmjs.com/package/mailpouch)
+[![npm version](https://img.shields.io/badge/npm-v4.2.0-blue.svg)](https://www.npmjs.com/package/mailpouch)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.0.0-brightgreen.svg)](https://nodejs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-6.0-blue.svg)](https://www.typescriptlang.org/)
@@ -39,7 +35,7 @@ You remain the operator of your Proton account. Running this server against your
 
 ## What It Does
 
-Proton Mail encrypts your email end-to-end, which means no third-party API can read it. [Proton Bridge](https://proton.me/mail/bridge) solves this by decrypting email locally. This MCP server connects to Bridge and gives Claude (or any MCP host) structured, permission-gated access to your inbox.
+Proton Mail encrypts your email end-to-end, which means no third-party API can read it. [Proton Bridge](https://proton.me/mail/bridge) solves this by decrypting email locally. This MCP server connects to Bridge and gives your AI client structured, permission-gated access to your inbox.
 
 Your emails are decrypted on your own machine by Proton Bridge. Message content is normally cached in memory and cleared on restart, but scheduled outbound messages persist recipients, subjects, and bodies in `~/.mailpouch-scheduled.json`. The optional local FTS5 index uses `~/.mailpouch-fts.db` (or `MAILPOUCH_FTS_DB`) as its base/legacy path, then stores live account indexes under the derived private `<base-name>.accounts/<account-hash>.db` locations. Protect or clear those stores as appropriate. You control exactly what the AI can do through a preset permission system with human-gated escalation for anything sensitive.
 
@@ -62,7 +58,7 @@ Prereq: [Proton Bridge](https://proton.me/mail/bridge) installed, running, and s
 
 3. **Verify:** `npx -y mailpouch doctor` — prints the exact next step until it reports `ready`. (Agents can call the always-available `setup_status` tool for the same diagnosis.)
 
-4. **Approve the agent.** On first connect, every client is gated behind a one-time human Approve/Deny — open the settings UI (`http://localhost:8766/#/agents`) and click Approve. This is expected, not an error.
+4. **Approve the agent.** On first connect, every client is gated behind a one-time human Approve/Deny — open the settings UI (`http://localhost:8766/#agents`) and click Approve. This is expected, not an error.
 
 That's it. The sections below cover everything in depth.
 
@@ -71,9 +67,9 @@ That's it. The sections below cover everything in depth.
 ## Key Features
 
 - **Up to 86 tools** — 83 canonical tools across 11 categories plus 3 always-available meta-tools (`setup_status`, `request_permission_escalation`, `check_escalation_status`). SimpleLogin and Proton Pass groups are listed only when configured. See [`src/config/schema.ts`](src/config/schema.ts) for the canonical inventory.
-- **Two transports** — stdio (default, Claude Desktop) and HTTP (remote / self-host). HTTP is OAuth-only: `authorization_code` + PKCE-S256 for interactive agents and `client_credentials` for headless service accounts, with RFC 7591 Dynamic Client Registration, RFC 8414 authorization-server metadata, and RFC 9728 protected-resource metadata. Per-caller token-bucket rate limiting on every endpoint.
-- **Progressive tool tiering** — `core` / `extended` / `complete` controls how many tools land in the client's `ListTools` response, so context isn't burned on tools you don't use. Configurable via `toolTier` or `MAILPOUCH_TIER`.
-- **Destructive-tool confirmation** — uses MCP elicitation when the client supports it (Claude Desktop, Cline) so the user sees a prompt before delete, trash, spam, alias deletion, server lifecycle, or sensitive Pass retrieval. Falls back to a required `{ confirmed: true }` argument for clients without elicitation.
+- **Two transports** — stdio for local clients or HTTP for a shared daemon. Each HTTP client uses interactive OAuth with PKCE or a dedicated service account.
+- **Tool tiers** — Core, Extended and Complete control both discovery and use. Each agent can inherit the global tier or have its own. [Choose a tier or allow an individual tool](#tool-tiers).
+- **Destructive-tool confirmation** — uses MCP elicitation when the client supports it so the user sees a prompt before delete, trash, spam, alias deletion, server lifecycle, or sensitive Pass retrieval. Falls back to a required `{ confirmed: true }` argument for clients without elicitation.
 - **5 permission presets** — read-only by default; write access requires explicit opt-in. Per-tool overrides and rate limits via the **Custom** preset.
 - **Human-gated escalation** — agents request elevated permissions, you approve via browser UI or terminal; the agent cannot approve its own requests.
 - **Browser-based settings UI** at `localhost:8766` — auto-starts with the daemon; setup wizard, live connection test, per-tool toggles, escalation approval panel, per-agent Approve/Deny.
@@ -84,17 +80,13 @@ That's it. The sections below cover everything in depth.
 - **Optional companion services** — SimpleLogin alias management (16 tools, requires API key) and Proton Pass via pass-cli (4 tools, requires PAT) are omitted from `ListTools` until configured; local FTS5 full-text index remains available when `better-sqlite3` is installed.
 - **TLS-strict by default** — refuses to connect to localhost Bridge without a pinned cert, recommends Bridge ≥ `3.22.0` (older detected versions warn but do not block connection), and uses exponential backoff on SMTP abuse-signal responses.
 - **Multi-account** — configure more than one Proton / IMAP account; a running daemon hot-swaps the active account, while standalone settings and failed live rebinds explicitly request a restart. Tools accept an optional `account_id` argument to route a single call to a specific account. See [`src/accounts/`](src/accounts/).
-- **Per-agent grants** — each MCP client (identified by its OAuth `client_id`) is gated by its own approvable grant, with optional folder allowlists, IP pins, per-tool rate caps, expiry, and account binding. Separate from the global preset and the escalation flow. See [`src/agents/`](src/agents/).
-- **Live notifications** — desktop toasts (no extra deps) and outbound webhooks (CloudEvents / Slack / Discord, HMAC-signed, retried) fire on grant-state changes. See [`src/notifications/`](src/notifications/).
-- **Strict TypeScript and a comprehensive Vitest suite**; unused locals and parameters are compiler errors.
-
-**Documentation:** [HELP.md](HELP.md) (task-oriented how-tos) · [README_FIRST_AI.md](README_FIRST_AI.md) (agent API reference) · [docs/index.md](docs/index.md) (full index)
+- **Per-agent grants** — choose a starting preset, allow or block individual tools and set optional hourly limits, folders, IPs, expiry and an account. Applies to interactive clients and service accounts.
 
 ---
 
 ## Quick Start
 
-Ask Claude things like:
+Try these requests with an AI client that has the relevant tools enabled.
 
 ```
 "Summarize everything from my boss this week"
@@ -105,7 +97,7 @@ Ask Claude things like:
 "Remind me if there's no reply within 3 business days"
 ```
 
-With read-only permissions (the default), Claude can read, search, and analyse your inbox but cannot send, move, delete, or change anything.
+With the default Core tier and Read-Only preset, your AI client can read and search mail. Sending and changes to messages need your permission.
 
 ---
 
@@ -117,7 +109,7 @@ With read-only permissions (the default), Claude can read, search, and analyse y
 | **npm** | >= 10.0.0 | Bundled with Node.js |
 | **Proton Bridge** | 3.22.0 recommended minimum | Must be running and signed in; older detected versions warn but do not block connection · [proton.me/mail/bridge](https://proton.me/mail/bridge) |
 | **Proton Mail account** | **Paid plan** | Bridge requires a paid Proton plan (Mail Plus, Unlimited, etc.) |
-| **MCP client** | Latest | Claude Desktop, Cline, or any MCP-compatible host · [claude.ai/download](https://claude.ai/download) |
+| **MCP client** | Latest | Any MCP-compatible AI client |
 
 Supported on macOS, Windows, and Linux.
 
@@ -232,15 +224,9 @@ npx -y mailpouch --help          # all commands + flags + the config/log paths
 
 ---
 
-## Claude Desktop Configuration (stdio)
+## Configure an AI client over stdio
 
-The config file locations are:
-
-- **macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
-- **Windows:** `%APPDATA%\Claude\claude_desktop_config.json`
-- **Linux:** `~/.config/Claude/claude_desktop_config.json`
-
-**Canonical entry — works whether or not mailpouch is globally installed:**
+Open the MCP configuration in your client. For clients that accept `mcpServers`, merge the following entry into the existing settings.
 
 ```json
 {
@@ -273,7 +259,7 @@ If you cloned the repo instead of installing from npm, point the client at the b
 
 </details>
 
-The settings wizard can also write the entry to your client config automatically — click **Write to Claude Desktop** on the Done step.
+In Settings → Setup, choose stdio or HTTP to copy a configuration. Expand **Write directly to a supported app** to install it in a compatible desktop client.
 
 ---
 
@@ -328,10 +314,10 @@ Enable it via the Setup tab → **Remote (HTTP) mode**, or by setting these in `
 }
 ```
 
-**Auth is OAuth-only — every agent authenticates as its own client.** There is no shared bearer token (it was removed because it bypassed per-agent gating and audit). A verified token always maps to a specific, gated, revocable agent identity. `remoteMode` refuses to start without `remoteOauthEnabled`. Two grant types share the one listener:
+**Each HTTP agent authenticates separately.** Enable `remoteOauthEnabled` for the daemon. An interactive client uses OAuth. A pre-approved service account can use its own bearer token directly or exchange its credentials for a short-lived OAuth token. Keep the credential private and use HTTPS across machines.
 
 OAuth tokens are pinned to their issuing IP by default. For connectors with rotating
-egress IPs (such as claude.ai custom connectors), set
+egress IPs, set
 `connection.remotePinTokenIp: false` in `~/.mailpouch.json` and restart the daemon.
 This relaxes automatic token IP binding only: explicit per-agent `conditions.ipPins`,
 approval, expiry, resource binding, and session ownership still apply. Keep the
@@ -344,7 +330,7 @@ reverse proxy's `X-Forwarded-For` header intact so per-agent IP restrictions wor
   mailpouch agent issue --name nightly-triage --preset read_only
   # → prints client_id + client_secret ONCE; the matching grant is pre-approved (active).
   # also: mailpouch agent list   /   mailpouch agent revoke <client_id>
-  # (or use the "+ Service account" button in the Agents tab)
+  # (or use the "New service account" button in the Agents tab)
 
   curl -s -u "$CLIENT_ID:$CLIENT_SECRET" \
        -d grant_type=client_credentials https://mcp.example.com/oauth/token
@@ -368,13 +354,12 @@ A remote client config (after obtaining an access token via either grant) looks 
 }
 ```
 
-**Connecting a client (stdio or HTTP).** The Settings UI (Setup tab → *Connect a client*) and the first-run wizard both let you choose how an MCP client connects and write the entry for you:
+**Connecting an AI client.** Use the Setup tab or first-run wizard to copy a client configuration or install it in a supported app.
 
-- **Write to Claude Code** merges a `mailpouch` entry into `~/.claude.json` under `mcpServers` (and **Write to Claude Desktop** does the same for `claude_desktop_config.json`).
 - **stdio** — the client spawns its own mailpouch. The written entry sets `MAILPOUCH_FORCE_STDIO=1` so it speaks stdio even when your config has `remoteMode: true`. Don't run a stdio client alongside the shared HTTP daemon against the same Proton account — they'd contend for the one IMAP connection.
 - **HTTP** — the client connects to the shared daemon at `/mcp` (needs `remoteMode` + `remoteOauthEnabled` and the daemon running). The client performs an OAuth login and you Approve it once in the Agents tab.
 
-**Running mailpouch as a shared daemon (multiple apps at once).** mailpouch holds **one IMAP connection per account** (a singleton lock), so two stdio instances for the same account can't run at the same time — the second exits. To use several clients together (e.g. Claude Code **and** Claude cowork, or headless agents), run **one** HTTP daemon and point every client at it:
+**Running mailpouch as a shared daemon (multiple apps at once).** mailpouch holds **one IMAP connection per account** (a singleton lock), so two stdio instances for the same account can't run at the same time — the second exits. To use several clients together, run **one** HTTP daemon and point every client at it:
 
 ```bash
 mailpouch daemon              # starts the shared HTTP daemon (forces HTTP; requires remoteOauthEnabled)
@@ -382,8 +367,8 @@ mailpouch daemon              # starts the shared HTTP daemon (forces HTTP; requ
 ```
 
 `mailpouch daemon` is **user-started** (run it in a tmux / login session or your own supervisor) — it is not an autostart. Then:
-- **Interactive apps** (Claude Code, Claude Desktop) connect over HTTP and you Approve each once in the Agents tab.
-- **Headless / cowork hosts** authenticate with a per-host **service account** (`mailpouch agent issue --name <host> --preset <preset>`) over the `client_credentials` grant.
+- **Interactive apps** connect over HTTP and you Approve each once in the Agents tab.
+- **Unattended clients** use a dedicated **service account** (`mailpouch agent issue --name <host> --preset <preset>`) with its own bearer token or OAuth `client_credentials`.
 
 All clients share the daemon's single IMAP connection — no singleton conflict, and each is independently gated, audited, and revocable.
 
@@ -407,32 +392,34 @@ Configuration is stored in `~/.mailpouch.json` and managed via the settings UI �
 | `MAILPOUCH_SERVICE_ACCOUNTS` | `~/.mailpouch-service-accounts.json` | Override service-account (client_credentials) store path |
 | `MAILPOUCH_AGENT_AUDIT` | `~/.mailpouch-agent-audit.jsonl` | Override per-agent tool-call audit log path |
 | `MAILPOUCH_MACHINE_SECRET` | derived from host | Override the machine-binding secret used to encrypt at-rest credentials |
-| `MAILPOUCH_FORCE_STDIO` | unset | Force stdio for this spawn even if the config has `remoteMode: true`. Set on a stdio MCP-client entry (e.g. Claude Code) so it speaks stdio instead of starting the HTTP server. |
+| `MAILPOUCH_FORCE_STDIO` | unset | Force stdio for this spawn even if the config has `remoteMode: true`. Set on a stdio MCP-client entry so it speaks stdio instead of starting the HTTP server. |
 | `MAILPOUCH_INSECURE_BRIDGE` | unset | Per-launch opt-in to localhost Bridge without a pinned cert |
-| `MAILPOUCH_TIER` | `complete` | Tool-tier override: `core` (30 tools), `extended` (80), or `complete` (up to 86, depending on optional integrations) |
+| `MAILPOUCH_TIER` | unset | Force `core`, `extended` or `complete` for all clients in this process. Overrides the saved global tier and agent tiers. |
 | `PORT` | `8766` | Override settings UI HTTP server port |
 
 ---
 
+## Tool tiers
+
+Open [Settings → Permissions](http://127.0.0.1:8766/#permissions), select **Core**, **Extended** or **Complete**, then choose **Save tier**. The controls below the switch preview the tier. Saving the tier preserves your existing tool switches and limits.
+
+| Tier | What becomes available if permitted | Maximum including setup and approval tools |
+|---|---|---:|
+| **Core** | Read, search, download attachments, list folders and labels, compose, save drafts, reply, forward, mark read, star, sync and check status | 22 |
+| **Extended** | Core plus archive, bulk actions, analytics, advanced search, scheduling, folder management, SimpleLogin and Proton Pass | 75 |
+| **Complete** | Extended plus deletion, moving mail to Trash, and Bridge and server controls | 86 |
+
+New profiles start on **Core** with the **Read-Only** preset. Upgrades preserve the saved tier. Older profiles without a tier keep Complete. The totals assume all switches are on, integrations are configured and no individual exceptions apply.
+
+For example, if your preset already enables `archive_email` and `bulk_move_emails`, switching from Core to Extended makes both available to agents that follow the default tier. This does not enable deletion, moves to Trash or server controls. If a tool is switched off, changing the tier leaves it off.
+
+To allow only one agent to archive while keeping Core, open [Agents](http://127.0.0.1:8766/#agents) → **Active** → **Edit permissions**. Check **Show Extended tools for individual exceptions**, choose **Allow** for `archive_email` and **Save changes**. The agent keeps Core for everything else. To allow deletion or server controls for one agent, that agent must use Complete and have permission for the tool.
+
 ## Available Tools
 
-**83 canonical tools across 11 categories, plus 3 always-available meta-tools.** Optional companion groups are listed only when configured; see [`src/config/schema.ts`](src/config/schema.ts) for the machine-checkable inventory.
+Mailpouch has 83 configurable tools in 11 categories. Its three setup and approval tools are always available (`setup_status`, `request_permission_escalation` and `check_escalation_status`). The [tool registry](src/config/schema.ts) defines the full inventory.
 
-| Category | Tools | Default tier | Risk | Permission required |
-|---|---:|---|---|---|
-| Reading | 14 | `core` | safe | always available |
-| Sending | 4 | `core` | moderate | `supervised`, `send_only`, `full` |
-| Analytics | 4 | `core` | safe | always available |
-| System | 5 | `core` | safe | always available |
-| Drafts & Scheduling | 9 | `extended` | moderate | `supervised`, `send_only`, `full` |
-| Folder Management | 5 | `extended` | moderate | `supervised`, `full` |
-| Email Actions | 16 | `extended` | moderate | `supervised`, `full` |
-| SimpleLogin Aliases *(optional)* | 16 | `extended` | moderate | listed when API key is present |
-| Proton Pass *(optional)* | 4 | `extended` | moderate | listed when a PAT is present; calls require `pass-cli` |
-| Deletion | 3 | `complete` | destructive | `full` (capped at 20/hr in `supervised`) |
-| Bridge & Server Control | 3 | `complete` | destructive | mixed; `start_bridge` always available |
-
-Plus **3 always-available meta-tools**: `setup_status`, `request_permission_escalation`, and `check_escalation_status`.
+Agents receive only their enabled tools in `tools/list`. Blocked tools are omitted from descriptions and input schemas, and direct calls are rejected. Connected clients receive a list-change notification when their available tools change. Refresh the list or reconnect if a client caches it. A tier or permission change requires no daemon restart.
 
 ### Notable tools worth calling out
 
@@ -467,13 +454,13 @@ Pre-built prompt templates for common tasks:
 | **Full Access** | All tools, no rate limits | Trusted workflows where you review actions |
 | **Custom** | User-defined per-tool toggles and rate limits (set via the Permissions tab) | Fine-grained control beyond the 4 presets |
 
-Change the preset at any time from the **Permissions** tab in the settings UI; changes take effect within 15 s without restart.
+The preset sets the global switches for all tiers. Choose a tier separately to control which of those tools can be used.
 
 ---
 
 ## Human-Gated Escalation
 
-The escalation system lets an agent request broader permissions without permanently changing your settings.
+An approved agent can ask for more access. Review the proposed tools in Settings before approving. Approval changes only that agent’s grant. It preserves explicit blocks, tier restrictions, hourly limits and account restrictions.
 
 **How it works:**
 
@@ -481,7 +468,7 @@ The escalation system lets an agent request broader permissions without permanen
 2. A challenge appears as a banner in the Settings UI (above the tabs) and is also printed to the terminal.
 3. You review the request, type `APPROVE` in the confirmation field, and click Approve (or Deny).
 4. The agent polls with `check_escalation_status` and proceeds once approved.
-5. After 5 minutes, permissions revert automatically.
+5. Unanswered requests expire after five minutes. Approved changes stay in the grant until you change it, it expires or you revoke it. An explicitly trusted local client without an individual grant still uses the global preset flow.
 
 **Security properties:**
 
@@ -530,8 +517,8 @@ This server gives AI agents *controlled* access to sensitive email data. The sec
 
 | Layer | Mechanism |
 |---|---|
-| Permission gate | Every tool call checked against `~/.mailpouch.json` (refreshed every 15 s) |
-| Tool tiering | `core` / `extended` / `complete` controls the `ListTools` surface and context budget; permission gates remain the enforcement boundary |
+| Permission gate | Each mailbox call checks the saved tool settings and the current grant |
+| Tool tiering | Tier and tool choices govern both discovery and invocation |
 | Rate limiting | Per-tool sliding-window limits in-process; per-caller token-bucket on the HTTP transport |
 | Destructive confirmation | MCP elicitation prompt (or required `{ confirmed: true }`) on delete / trash / spam, SimpleLogin deletion, server lifecycle, and sensitive Pass retrieval |
 | Escalation gate | Privilege increases require explicit human approval via a separate channel |
@@ -562,23 +549,25 @@ This server gives AI agents *controlled* access to sensitive email data. The sec
 
 ## Agent Grants
 
-The global permission preset gates *what actions are allowed*; the selected tool tier controls what is advertised; and an **agent grant** gates which MCP client may use that allowed surface. **Every agent — local and remote — registers and must be approved.** A remote MCP host completes OAuth Dynamic Client Registration and mailpouch creates a `pending` grant keyed by its `client_id`; a **local stdio client** (e.g. Claude Desktop) is registered at the MCP handshake, keyed by its self-reported client name (`stdio:<hash>`) and shown with a 🖥 local marker. Nothing that client calls will succeed until you approve it; approve once and a local client is remembered across relaunches. To restore the legacy "local client is auto-trusted" behavior, set `gateLocalAgents: false` (or `MAILPOUCH_TRUST_LOCAL=1`).
+An interactive client appears under **Settings → Agents → Pending**. Review its identity, choose its access, then approve or deny it. A pending remote request expires after five minutes. Approving the native desktop prompt uses global defaults. To customize access before approval, use the Agents tab.
 
-Grant lifecycle: `pending` → `active` → `revoked` | `expired`. Each grant carries:
+Under **Active**, choose **Edit permissions**. The same controls apply to service accounts created with **New service account** or `mailpouch agent issue`. Give each client a distinct identity. Reusing a service credential shares that agent’s settings and audit record. A local stdio identity is derived from the client’s self-reported name, so use separate HTTP credentials for clients needing independent authenticated identities.
 
-| Field | Purpose |
+| Setting | Effect |
 |---|---|
-| `preset` | Effective preset for this agent; intersected with the global preset (grants can never widen the ceiling) |
-| `toolOverrides` | Per-tool allow/deny that trumps the preset, still bounded by the global config |
-| `conditions.expiresAt` | ISO-8601 auto-expiry; checked at call time |
-| `conditions.folderAllowlist` | Restrict which IMAP folders the agent may touch |
-| `conditions.ipPins` | Allowed remote IPs (OAuth/bearer path only) |
-| `conditions.maxCallsPerHourByTool` | Per-tool hourly rate cap |
-| `conditions.accountId` | Bind the agent to a single multi-account id |
+| Global defaults | Follow future changes to the saved tool switches and tier. |
+| Starting preset | Limit default access to tools enabled by both the preset and global permissions. Preset hourly caps apply to this agent. **No tools** starts with an empty list of configurable tools. |
+| Tool Tier | Inherit the global tier or choose Core, Extended or Complete for this agent. |
+| Default | Follow the chosen starting permissions and tier for this tool. |
+| Allow | Create a deliberate exception for this agent, even when the global switch is off. Core can include individual Extended tools. |
+| Block | Hide this tool and reject calls, including after later changes to the global defaults. |
+| Hourly cap | Leave blank for no additional limit. Zero hides and blocks the tool. Shared limits still apply. |
+| Access conditions | Set expiry, account, allowed folders or IP addresses. These still apply to exceptions. |
+| Reset tools to global | Remove this agent’s tier, preset, tool exceptions and hourly caps. Keep its other access conditions. |
 
-Approve, deny, revoke, and "approve-with-conditions" all live in the **Agents** tab of the settings UI. The tab streams live updates over SSE from `GET /api/notifications` — new pending grants surface without a reload. When a new agent registers, mailpouch also **auto-opens this tab in your browser** (and fires a desktop notification + tray badge) so you can approve or deny the connection right away; the pending card shows the agent's name, registering IP, and time. The agent's tool calls stay blocked until you approve. When a new agent connects, mailpouch pops a **native Approve/Deny dialog right on the screen where it runs** (zenity/osascript/PowerShell) so you can decide without opening the tab — Approve grants your global preset, Deny revokes it (`nativeApprovalDialog`, default on). If no dialog tool is available (headless), it falls back to **auto-opening this Agents tab** in your browser (`autoOpenApprovalWindow`, default on) plus a desktop notification + tray badge. Once connected, the card also shows the agent's **MCP handshake connection info** — its self-reported client name + version, the transport, and a last-connected timestamp — captured at `initialize` (display-only; the agent's identity is its server-issued OAuth `client_id`, not the self-reported name).
+The saved fields are `preset`, `toolTier`, `toolOverrides` and `conditions`. An override of `"allow"` is an explicit exception. Older `true` values still require global permission. A `false` value blocks the tool. A process-level `MAILPOUCH_TIER` forces a tier even when a grant specifies a different tier or an exception.
 
-> **Every agent authenticates as its own client — there is no shared bearer.** The static bearer was removed because it had no per-agent identity (one secret, no gating, no audit). Remote mode requires OAuth (`connection.remoteMode: true` + `remoteOauthEnabled: true`). Interactive agents register and you **Approve/Deny** them here (automatic consent — no human password; a pending request expires after 5 minutes). Headless agents (cron, CI) use a pre-approved **service account** (`mailpouch agent issue …` or the "+ Service account" button) and the `client_credentials` grant. Deprecated `remoteBearerToken` and `remoteOauthAdminPassword` values are ignored and scrubbed from config/keychain storage during startup migration.
+Revoking a service account also removes its credential. Reissue it to restore access. Interactive clients register through OAuth or the local stdio handshake. Setting `gateLocalAgents: false` or `MAILPOUCH_TRUST_LOCAL=1` opts local stdio clients out of individual approval and leaves global tool settings in effect.
 
 Every gated tool call writes one row to an append-only JSONL audit log at `~/.mailpouch-agent-audit.jsonl` (mode `0600`). Rows carry a truncated sha256 `argHash` — **never argument values, never response bodies** — so "same call repeated" patterns are observable without creating a parallel on-disk copy of your email. The log rotates at 10 MB and keeps 3 gzipped generations.
 
@@ -633,20 +622,20 @@ Canonical code: [`src/notifications/desktop.ts`](src/notifications/desktop.ts), 
 
 ### Tool list looks short / missing tools
 
-- Check your **tool tier** under Permissions. `core` exposes 30 tools; `extended` exposes 80; `complete` exposes up to 86, with unconfigured SimpleLogin and Pass tools omitted.
-- SimpleLogin and Proton Pass tools (`alias_*`, `pass_*`) appear once their API key or PAT is configured. The `fts_*` tools remain listed and require `better-sqlite3` when called.
+- Check [Tool tiers](#tool-tiers), the global preset and the individual entry under **Agents**. A zero hourly cap also hides a tool.
+- SimpleLogin and Proton Pass need credentials and Extended access or an individual exception. Refresh the client’s tool list after changes.
 
 ### Remote / HTTP client returns 401
 
-- The `Authorization: Bearer <token>` header must carry an **OAuth access token**, not a pre-shared secret — the static bearer was removed. For interactive clients, check that `/oauth/register` succeeded, the agent is **approved** in the Agents tab, and the token has not been revoked or expired.
+- Use an OAuth access token or the dedicated bearer credential for this service account. For interactive clients, check that `/oauth/register` succeeded, the agent is **approved** in the Agents tab, and the token has not been revoked or expired.
 - For headless clients, confirm the service account exists (`mailpouch agent list`) and that `POST /oauth/token` with `grant_type=client_credentials` returned an `access_token`. A 401 `invalid_client` means the `client_id`/`client_secret` pair is wrong.
 - The `WWW-Authenticate` header on the 401 response carries the failure reason per RFC 6750.
 
-### Claude Desktop doesn't show mailpouch tools
+### The AI client doesn't show mailpouch tools
 
 - Confirm the `mcpServers` block is valid JSON (no trailing commas).
-- Fully quit and reopen Claude Desktop.
-- Check MCP logs: **Help → Show Logs**.
+- Refresh the client’s tools or reopen the client.
+- Check its MCP logs for startup errors.
 - Verify the server starts manually: `npx -y mailpouch` — it should stay running silently.
 
 ### Analytics show zero or empty data

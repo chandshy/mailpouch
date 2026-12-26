@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { buildGrantApprovalBody, buildShellHtml, grantModalState } from "./shell.js";
+import { buildShellHtml } from "./shell.js";
+import { buildGrantApprovalBody, grantModalState } from "./agent-editor.js";
 import { buildSetupHtml } from "./tabs/setup.js";
 
 describe("account activation UI", () => {
@@ -78,6 +79,8 @@ describe("agent grant edit UI", () => {
       note: "  preserve this note exactly  ",
     };
 
-    expect(buildGrantApprovalBody(grant, grantModalState(grant))).toEqual(grant);
+    const body = buildGrantApprovalBody(grant, grantModalState(grant));
+    expect(body).toEqual({ ...grant, conditions: { ...grant.conditions, accountIdentity: undefined } });
+    expect(body.conditions).not.toHaveProperty("accountIdentity");
   });
 });

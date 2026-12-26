@@ -148,7 +148,7 @@ export interface EmailAnalytics {
 export interface Contact {
   email: string;
   name?: string;
-  /** Email domain (e.g. "anthropic.com") */
+  /** Email domain (e.g. "example.com") */
   domain: string;
   /** Inferred organization name from domain; absent for personal email providers */
   organization?: string;

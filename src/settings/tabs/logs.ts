@@ -23,14 +23,13 @@ export function buildLogsHtml(): string {
   <!-- ── Response Limits ── -->
   <div class="section-heading" style="margin-top:24px">Response Limits</div>
   <div class="section-subheading">
-    Claude's MCP client enforces a 1 MB hard limit on tool results.
-    These settings let you tune how the server pre-truncates responses to stay within that boundary.
+    Some AI clients limit the size of tool results. Set how much content Mailpouch returns to fit your client’s limits.
   </div>
   <div class="card">
     <div class="field">
       <label for="rl-max-response">Max response size (KB)</label>
       <input type="number" id="rl-max-response" min="100" max="1024" step="10" value="900" style="width:120px">
-      <span style="font-size:11px;color:var(--muted);margin-left:8px">100–1024 KB (Claude limit is 1024 KB)</span>
+      <span style="font-size:11px;color:var(--muted);margin-left:8px">100–1024 KB</span>
     </div>
     <div class="field">
       <label for="rl-max-body">Max email body (chars)</label>

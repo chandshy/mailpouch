@@ -34,6 +34,7 @@ import {
   runPlainTUI,
   printNonInteractive,
 } from "./settings/tui.js";
+import { openAgentServices } from "./agents/registry.js";
 import { startSettingsServer } from "./settings/server.js";
 import { loadConfig } from "./config/loader.js";
 import { createTray, trayPreconditionSkip, inheritDisplayFromParent, type TrayHandle } from "./utils/tray.js";
@@ -97,6 +98,8 @@ if (isNaN(port) || port < 1 || port > 65535) {
   process.exit(1);
 }
 
+// The standalone launcher has no MCP bootstrap to register its stores.
+openAgentServices();
 const forceBrowser = hasFlag("--browser");
 const forceTUI     = hasFlag("--tui");
 const forcePlain   = hasFlag("--plain");
@@ -202,7 +205,7 @@ async function _disableUi(): Promise<void> {
 
 function _startTrayIcon(): void {
   if (noTray) return;
-  // GUI MCP clients (Claude Desktop, VS Code) strip DISPLAY from
+  // Some desktop AI clients strip DISPLAY from
   // stdio-spawned children; copy it from the parent's environ on Linux
   // before the precondition check so GTK can connect.
   inheritDisplayFromParent();
