@@ -40,7 +40,7 @@ import { OAuthStore } from "./oauth-store.js";
 import { OAuthHandlers } from "./oauth-handlers.js";
 import { TokenBucketLimiter } from "./rate-limit.js";
 import { grantHasExpired, isServiceAccountGrant, type AgentGrantStore } from "../agents/grant-store.js";
-import type { ServiceAccountStore } from "../agents/service-account-store.js";
+import { parseServiceAccountBearer, type ServiceAccountStore } from "../agents/service-account-store.js";
 import { notifications } from "../agents/notifications.js";
 import { runWithCaller } from "../agents/caller-context.js";
 
@@ -325,6 +325,17 @@ export async function startHttpTransport(opts: HttpTransportOptions): Promise<Ht
               return true;
             }
           : undefined,
+        opts.agentGrants
+          ? (clientId) => {
+              const snap = opts.agentGrants!.getAuthorizationSnapshot(clientId);
+              if (snap.kind !== "present") return false;
+              const g = snap.grant;
+              if (g.status === "pending") return true;
+              if (g.status !== "active") return false;
+              return !grantHasExpired(g);
+            }
+          : undefined,
+        opts.pinTokenIp !== false,
       )
     : null;
 
@@ -478,6 +489,45 @@ export async function startHttpTransport(opts: HttpTransportOptions): Promise<Ht
         // interactive agents, service-account registration for headless ones);
         // fall back to the opaque client_id.
         callerClientName = oauthStore.getClient(rec.clientId)?.client_name ?? rec.clientId;
+      } else if (opts.serviceAccounts) {
+        const parsedSa = parseServiceAccountBearer(token);
+        if (parsedSa) {
+          const saSnap = opts.serviceAccounts.getAuthorizationSnapshot(parsedSa.clientId);
+          if (saSnap.kind === "unavailable") {
+            logger.warn(`Service-account snapshot unavailable for bearer ${parsedSa.clientId}; rejecting fail-closed`, "HTTPTransport");
+            res.statusCode = 401;
+            res.setHeader("WWW-Authenticate", 'Bearer realm="mailpouch", error="invalid_token"');
+            res.end(JSON.stringify({ error: "invalid_token" }));
+            return;
+          }
+          if (saSnap.kind === "present" && opts.serviceAccounts.verify(parsedSa.clientId, parsedSa.clientSecret)) {
+            if (opts.agentGrants) {
+              const grantSnapshot = opts.agentGrants.getAuthorizationSnapshot(parsedSa.clientId);
+              if (grantSnapshot.kind === "unavailable") {
+                logger.warn(`Grant snapshot unavailable for service-account bearer ${parsedSa.clientId}; rejecting fail-closed`, "HTTPTransport");
+                res.statusCode = 401;
+                res.setHeader("WWW-Authenticate", 'Bearer realm="mailpouch", error="invalid_token"');
+                res.end(JSON.stringify({ error: "invalid_token" }));
+                return;
+              }
+              const grant = grantSnapshot.kind === "present" ? grantSnapshot.grant : undefined;
+              const inactive = !grant || grant.status !== "active" || grantHasExpired(grant);
+              if (inactive) {
+                if (grant && grant.status === "active" && grantHasExpired(grant)) {
+                  try { opts.agentGrants.markExpired(grant.clientId); } catch { /* fail closed below */ }
+                }
+                res.statusCode = 401;
+                res.setHeader("WWW-Authenticate", 'Bearer realm="mailpouch", error="invalid_token"');
+                res.end(JSON.stringify({ error: "invalid_token" }));
+                return;
+              }
+            }
+            ok = true;
+            tokenKey = `sa:${parsedSa.clientId}`;
+            callerClientId = parsedSa.clientId;
+            callerClientName = saSnap.account.clientName;
+          }
+        }
       }
     }
 

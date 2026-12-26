@@ -86,7 +86,12 @@ export function buildBridgeTlsConfig(
     let resolved = bridgeCertPath;
     try {
       if (statSync(bridgeCertPath).isDirectory()) {
-        resolved = join(bridgeCertPath, "cert.pem");
+        const pemCandidate = join(bridgeCertPath, "cert.pem");
+        const cerCandidate = join(bridgeCertPath, "cert.cer");
+        const hasFile = (p: string): boolean => {
+          try { return statSync(p).isFile(); } catch { return false; }
+        };
+        resolved = !hasFile(pemCandidate) && hasFile(cerCandidate) ? cerCandidate : pemCandidate;
         logs.push({ level: "info", msg: `Directory given for cert path — resolved to ${resolved}` });
       }
     } catch { /* stat failed — let readPinnedBridgeCert produce the real error */ }

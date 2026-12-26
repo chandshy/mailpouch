@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeEach } from "vitest";
+import { copyFileSync, mkdtempSync, rmSync } from "fs";
+import { tmpdir } from "os";
 import { join } from "path";
 import { buildBridgeTlsConfig, _resetBridgeCertPinsForTests } from "./bridge-tls.js";
 
@@ -19,6 +21,32 @@ describe("buildBridgeTlsConfig", () => {
     expect(Array.isArray((r.tlsOptions as { ca?: unknown[] }).ca)).toBe(true);
     expect((r.tlsOptions as { checkServerIdentity?: unknown }).checkServerIdentity).toBeTypeOf("function");
     expect(r.logs.some((l) => l.level === "info")).toBe(true);
+  });
+
+  it("localhost + directory with only cert.cer → falls back to cert.cer", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mailpouch-cert-cer-"));
+    try {
+      const cerPath = join(dir, "cert.cer");
+      copyFileSync(CERT, cerPath);
+      const r = buildBridgeTlsConfig("localhost", dir, false);
+      expect(r.insecure).toBe(false);
+      expect(r.logs.some((l) => l.msg.includes("cert.cer"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("localhost + directory with both cert.pem and cert.cer → prefers cert.pem", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mailpouch-cert-both-"));
+    try {
+      copyFileSync(CERT, join(dir, "cert.pem"));
+      copyFileSync(CERT, join(dir, "cert.cer"));
+      const r = buildBridgeTlsConfig("localhost", dir, false);
+      expect(r.insecure).toBe(false);
+      expect(r.logs.some((l) => l.msg.includes("cert.pem"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("localhost + no cert + strict → throws", () => {

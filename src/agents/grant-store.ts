@@ -197,6 +197,17 @@ export class AgentGrantStore {
       const existing = this.grants.get(args.clientId);
       if (existing) return existing;
 
+      // Supersede older pending entries from the same (clientName, registeredFromIp)
+      // so repeated interactive retries never stack duplicate approval cards.
+      const normalizedName = args.clientName || "(unnamed client)";
+      if (args.clientName) {
+        for (const [id, g] of [...this.grants.entries()]) {
+          if (g.status === "pending" && g.clientName === normalizedName && g.registeredFromIp === args.registeredFromIp) {
+            this.grants.delete(id);
+          }
+        }
+      }
+
       // XPORT-021: bound the pending-review queue. Evict the oldest pending
       // grant(s) (by createdAt) once we'd exceed the cap so a registration
       // flood can't grow the settings-UI list unboundedly.
@@ -209,7 +220,7 @@ export class AgentGrantStore {
 
       const grant: AgentGrant = {
         clientId: args.clientId,
-        clientName: args.clientName || "(unnamed client)",
+        clientName: normalizedName,
         status: "pending",
         preset: "read_only", // placeholder — replaced on approve
         createdAt: new Date().toISOString(),

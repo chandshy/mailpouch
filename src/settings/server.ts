@@ -101,6 +101,8 @@ import { buildAgentsHtml } from "./tabs/agents.js";
 import { buildStatusHtml } from "./tabs/status.js";
 import { buildLogsHtml } from "./tabs/logs.js";
 import { buildClaudeCodeEntry, claudeCodeConfigPath, claudeDesktopConfigPath } from "./client-config.js";
+import { buildAllMcpClientTemplates } from "./mcp-clients.js";
+import { formatServiceAccountBearer } from "../agents/service-account-store.js";
 import { resetConfiguration } from "./reset.js";
 
 // ─── TCP connectivity test ─────────────────────────────────────────────────────
@@ -1139,7 +1141,8 @@ export function createSettingsServer(secOpts: ServerSecurityOptions): http.Serve
         const escHtml = (s: string): string => s
           .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
           .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
-        const certBrowsePlaceholder = nodePath.join(os.homedir(), "Downloads", "cert.pem");
+        const defaultExportCert = process.platform === "win32" ? "cert.cer" : "cert.pem";
+        const certBrowsePlaceholder = nodePath.join(os.homedir(), "Downloads", defaultExportCert);
         const certInternalPath =
           process.platform === "win32"  ? "%APPDATA%\\protonmail\\bridge-v3\\cert.pem" :
           process.platform === "darwin" ? "~/Library/Application Support/protonmail/bridge-v3/cert.pem" :
@@ -1932,22 +1935,28 @@ export function createSettingsServer(secOpts: ServerSecurityOptions): http.Serve
       }
 
       // ── GET /api/find-bridge-cert ─────────────────────────────────────────
-      // Scans the user's home directory for `cert.pem` at the locations most
-      // commonly used by Bridge's "Export TLS Certificate" dialog. Uses
-      // path.join so the paths are platform-correct (backslashes on Windows,
-      // forward slashes elsewhere).
+      // Scans the user's home directory for `cert.pem` or `cert.cer` (Bridge
+      // v3.27.3+ exports `cert.cer` on Windows) at the locations most commonly
+      // used by Bridge's "Export TLS Certificate" dialog. Uses path.join so
+      // the paths are platform-correct (backslashes on Windows, forward
+      // slashes elsewhere).
       if (method === "GET" && path === "/api/find-bridge-cert") {
         const home = os.homedir();
-        const candidates: string[] = [
-          nodePath.join(home, "Downloads", "cert.pem"),
-          nodePath.join(home, "Documents", "cert.pem"),
-          nodePath.join(home, "Desktop", "cert.pem"),
-          nodePath.join(home, "cert.pem"),
+        const certNames = process.platform === "win32" ? ["cert.cer", "cert.pem"] : ["cert.pem", "cert.cer"];
+        const exportDirs = [
+          nodePath.join(home, "Downloads"),
+          nodePath.join(home, "Documents"),
+          nodePath.join(home, "Desktop"),
+          home,
         ];
+        const candidates: string[] = exportDirs.flatMap(dir =>
+          certNames.map(name => nodePath.join(dir, name)),
+        );
         // Also check Bridge's in-place cert (rarely used by end users but
         // occasionally the easier option on dev boxes).
         if (process.platform === "win32" && process.env.APPDATA) {
-          candidates.push(nodePath.join(process.env.APPDATA, "protonmail", "bridge-v3", "cert.pem"));
+          const bridgeDir = nodePath.join(process.env.APPDATA, "protonmail", "bridge-v3");
+          candidates.push(nodePath.join(bridgeDir, "cert.cer"), nodePath.join(bridgeDir, "cert.pem"));
         } else if (process.platform === "darwin") {
           candidates.push(nodePath.join(home, "Library", "Application Support", "protonmail", "bridge-v3", "cert.pem"));
         } else {
@@ -2380,12 +2389,30 @@ export function createSettingsServer(secOpts: ServerSecurityOptions): http.Serve
             preset: account.preset,
             conditions: account.conditions,
           });
-          // clientSecret is returned ONCE here and never persisted in plaintext.
+          // clientSecret and bearerToken are returned ONCE here and never persisted in plaintext.
+          const cn = (loadConfig() ?? defaultConfig()).connection;
+          const scheme = cn?.remoteTlsCertPath && cn?.remoteTlsKeyPath ? "https" : "http";
+          const rawHost = cn?.remoteHost || "127.0.0.1";
+          const host = rawHost === "0.0.0.0" || rawHost === "::" ? "127.0.0.1" : rawHost;
+          const urlHost = host.includes(":") ? `[${host}]` : host;
+          const mcpPort = cn?.remotePort ?? 8788;
+          const mcpPath = cn?.remotePath || "/mcp";
+          const mcpUrl = `${scheme}://${urlHost}:${mcpPort}${mcpPath}`;
+          const bearerToken = formatServiceAccountBearer(account.clientId, clientSecret);
+          const templates = buildAllMcpClientTemplates({
+            mcpUrl,
+            bearerToken,
+            clientId: account.clientId,
+            clientSecret,
+          });
           json(res, 201, {
             clientId: account.clientId,
             clientSecret,
             clientName: account.clientName,
             preset: account.preset,
+            bearerToken,
+            mcpUrl,
+            templates,
           });
           return;
         }

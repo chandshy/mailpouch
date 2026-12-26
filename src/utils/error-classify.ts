@@ -136,6 +136,7 @@ export function classifyError(
     // Proton Bridge's exact local-login rejections.
     hay.includes("incorrect login credentials") ||
     hay.includes("no such user") ||
+    hay.includes("account is not available in bridge") ||
     hay.includes("invalid username or password")
   ) {
     return {

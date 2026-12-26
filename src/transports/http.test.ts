@@ -17,7 +17,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { GrantManager } from "../agents/grant-manager.js";
 import { currentCaller } from "../agents/caller-context.js";
 import { startHttpTransport, type HttpTransportHandle, clientIp } from "./http.js";
-import { ServiceAccountStore } from "../agents/service-account-store.js";
+import { formatServiceAccountBearer, parseServiceAccountBearer, ServiceAccountStore } from "../agents/service-account-store.js";
 import { AgentGrantStore } from "../agents/grant-store.js";
 import { AddressInfo, createServer } from "net";
 import { tmpdir } from "os";
@@ -1158,5 +1158,203 @@ describe("HTTP transport", () => {
     if (res && typeof (res as Response).status === "number") {
       expect((res as Response).status).toBeGreaterThanOrEqual(400);
     }
+  });
+
+  describe("direct service-account bearer tokens (mp_sa_)", () => {
+    it("formats and parses valid tokens and rejects malformed inputs", () => {
+      const id = "pmc_0123456789abcdef0123456789abcdef";
+      const secret = "AbCdEfGhIjKlMnOpQrStUvWx";
+      const formatted = formatServiceAccountBearer(id, secret);
+      expect(parseServiceAccountBearer(formatted)).toEqual({ clientId: id, clientSecret: secret });
+      expect(parseServiceAccountBearer("static-secret")).toBeNull();
+      expect(parseServiceAccountBearer("mp_sa_bad.secretvalue123456789")).toBeNull();
+      expect(parseServiceAccountBearer(`mp_sa_${id}.short`)).toBeNull();
+      expect(parseServiceAccountBearer(`mp_sa_${id}`)).toBeNull();
+    });
+
+    it("authenticates /mcp directly, enforces revocation & expiry immediately, and rejects tampered secrets", async () => {
+      const port = await freePort();
+      const sa = newServiceAccountStore();
+      const grants = newGrantStore();
+      const { account, clientSecret } = sa.issue({ name: "antigravity", preset: "read_only" });
+      grants.ensureActiveServiceGrant({ clientId: account.clientId, clientName: account.clientName, preset: account.preset });
+      const bearer = formatServiceAccountBearer(account.clientId, clientSecret);
+      handle = await startHttpTransport({
+        server: buildServer(),
+        createServer: buildServer,
+        port,
+        host: "127.0.0.1",
+        oauthEnabled: true,
+        serviceAccounts: sa,
+        agentGrants: grants,
+      });
+      const url = `http://127.0.0.1:${port}`;
+      const callInit = (tok: string) => fetch(`${url}/mcp`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          Authorization: `Bearer ${tok}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } },
+        }),
+      });
+
+      expect((await callInit(bearer)).status).toBeLessThan(400);
+      expect((await callInit(formatServiceAccountBearer(account.clientId, "wrongsecretvalue123456789"))).status).toBe(401);
+
+      // Revoking the grant immediately blocks the direct bearer.
+      grants.revoke(account.clientId);
+      expect((await callInit(bearer)).status).toBe(401);
+
+      // Re-activating grant restores access; deleting credential blocks immediately.
+      grants.ensureActiveServiceGrant({ clientId: account.clientId, clientName: account.clientName, preset: account.preset });
+      expect((await callInit(bearer)).status).toBeLessThan(400);
+      sa.revoke(account.clientId);
+      expect((await callInit(bearer)).status).toBe(401);
+    });
+  });
+
+  describe("interactive OAuth DCR deferral, persistence, and rotating refresh tokens", () => {
+    it("does NOT create a pending grant on abandoned POST /oauth/register", async () => {
+      const port = await freePort();
+      const grants = newGrantStore();
+      handle = await startHttpTransport({
+        server: buildServer(),
+        port,
+        host: "127.0.0.1",
+        oauthEnabled: true,
+        agentGrants: grants,
+      });
+      const reg = await fetch(`http://127.0.0.1:${port}/oauth/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ redirect_uris: ["http://localhost:9999/cb"], client_name: "Antigravity" }),
+      });
+      expect(reg.status).toBe(201);
+      expect(grants.list()).toHaveLength(0);
+    });
+
+    it("creates the pending grant on /oauth/token, rotates refresh_token, rejects reuse, and persists across restart", async () => {
+      const port = await freePort();
+      const grants = newGrantStore();
+      const tokensPath = join(tmpdir(), `mp-oauth-persist-${randomBytes(6).toString("hex")}.json`);
+      saStorePaths.push(tokensPath);
+
+      handle = await startHttpTransport({
+        server: buildServer(),
+        port,
+        host: "127.0.0.1",
+        oauthEnabled: true,
+        agentGrants: grants,
+        oauthTokensPath: tokensPath,
+      });
+      const url = `http://127.0.0.1:${port}`;
+      const reg = await fetch(`${url}/oauth/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ redirect_uris: ["http://localhost:9999/cb"], client_name: "RefreshClient" }),
+      });
+      const { client_id } = await reg.json() as { client_id: string };
+      expect(grants.list()).toHaveLength(0);
+
+      const verifier = randomBytes(32).toString("base64url");
+      const challenge = createHash("sha256").update(verifier).digest("base64url");
+      const authRes = await fetch(`${url}/oauth/authorize?` + new URLSearchParams({
+        client_id,
+        redirect_uri: "http://localhost:9999/cb",
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+      }).toString(), { redirect: "manual" });
+      const code = new URL(authRes.headers.get("location")!).searchParams.get("code")!;
+
+      const tokRes = await fetch(`${url}/oauth/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code,
+          client_id,
+          redirect_uri: "http://localhost:9999/cb",
+          code_verifier: verifier,
+        }).toString(),
+      });
+      expect(tokRes.status).toBe(200);
+      const first = await tokRes.json() as { access_token: string; refresh_token: string };
+      expect(first.refresh_token).toBeTruthy();
+      expect(grants.get(client_id)?.status).toBe("pending");
+
+      // Approve grant, then simulate daemon restart by closing and reopening with same persist path.
+      grants.approve({ clientId: client_id, preset: "read_only" });
+      await handle.close();
+      const port2 = await freePort();
+      handle = await startHttpTransport({
+        server: buildServer(),
+        port: port2,
+        host: "127.0.0.1",
+        oauthEnabled: true,
+        agentGrants: grants,
+        oauthTokensPath: tokensPath,
+      });
+      const url2 = `http://127.0.0.1:${port2}`;
+
+      // Persisted DCR client is still recognized on /oauth/authorize.
+      const reauth = await fetch(`${url2}/oauth/authorize?` + new URLSearchParams({
+        client_id,
+        redirect_uri: "http://localhost:9999/cb",
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+      }).toString(), { redirect: "manual" });
+      expect(reauth.status).toBe(302);
+
+      // Refresh token survived restart and rotates cleanly.
+      const refRes = await fetch(`${url2}/oauth/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          refresh_token: first.refresh_token,
+          client_id,
+        }).toString(),
+      });
+      expect(refRes.status).toBe(200);
+      const second = await refRes.json() as { access_token: string; refresh_token: string };
+      expect(second.refresh_token).not.toBe(first.refresh_token);
+
+      // Reusing old refresh token fails.
+      const reuseRes = await fetch(`${url2}/oauth/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          refresh_token: first.refresh_token,
+          client_id,
+        }).toString(),
+      });
+      expect(reuseRes.status).toBe(400);
+
+      // Revoking the grant rejects the rotated refresh token.
+      grants.revoke(client_id);
+      const revokedRef = await fetch(`${url2}/oauth/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          refresh_token: second.refresh_token,
+          client_id,
+        }).toString(),
+      });
+      expect(revokedRef.status).toBe(400);
+
+      // Persist file contains no raw bearer/refresh token.
+      const persisted = readFileSync(tokensPath, "utf-8");
+      expect(persisted).not.toContain(first.access_token);
+      expect(persisted).not.toContain(first.refresh_token);
+      expect(persisted).not.toContain(second.refresh_token);
+    });
   });
 });

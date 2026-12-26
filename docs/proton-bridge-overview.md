@@ -120,7 +120,7 @@ Any client supporting IMAP4rev1 and SMTP with STARTTLS or SSL will work. The key
 Bridge stores credentials in the OS keychain:
 - **Windows**: Windows Credentials Manager
 - **macOS**: macOS Keychain
-- **Linux**: `secret-service` freedesktop.org API (Gnome Keyring recommended; `pass` also supported)
+- **Linux**: `secret-service` freedesktop.org API (Gnome Keyring, `oo7` added in Bridge v3.27.2, or `pass`)
 
 The Bridge password (for local IMAP/SMTP) and refresh tokens are stored in the keychain. PGP private keys exist in memory only and are re-derived from the server on each Bridge startup.
 
@@ -143,7 +143,11 @@ The Bridge password (for local IMAP/SMTP) and refresh tokens are stored in the k
 
 ## Supported Bridge Versions
 
-mailpouch is tested and pinned against **Bridge v3.25.x (Oberbaum)** as the current supported baseline (latest stable v3.25.0, released 2026-06-01). The IMAP/SMTP protocol surface has been stable across the v3.20–v3.25 series, so older v3.20+ installs continue to work, but these Bridge-side behaviour changes are worth noting:
+mailpouch tracks **Bridge v3.27.x (Queshuachaca)** (latest stable `v3.27.3`, released 2026-12-18). Live `safe-bridge` E2E verification (`npm run test:e2e:bridge:safe`, **9/9 passing**, `321.24 s`) was verified against **Bridge v3.27.2 (Queshuachaca)** on `2026-12-26`, confirming the `remove_label` survival invariant under `BRIDGE-615`. The IMAP/SMTP protocol surface has been stable across the v3.20–v3.27 series, so older v3.20+ installs continue to work, with these Bridge-side behaviour changes worth noting:
+
+- **Windows TLS cert installer & `cert.cer`-only export (v3.27.3, 2026-12-18)** — `BRIDGE-719`/`BRIDGE-720` added native Windows user Root-store installation and changed Windows **Export TLS certificates** to emit `cert.cer` only (`CN=Proton Mail Bridge`, `IsCA: false`, no `key.pem`). MailPouch resolves both `cert.pem` and `cert.cer` and accepts `CA:FALSE` pinned certs; Node.js still requires `bridgeCertPath` even when the cert is installed in the Windows Root store.
+- **`oo7` Linux keyring support (v3.27.2, 2026-11-06)** — `BRIDGE-699` added `oo7` support via the `secret-service` D-Bus API.
+- **Sync-state & RFC 3501 / parser hardening (v3.26.0–v3.27.1, Aug–Sep 2026)** — `BRIDGE-644` (sync-state corruption recovery + forced fsync), `BRIDGE-616` (maximum MIME structure depth), `BRIDGE-627` (RFC 3501 `body-fld-enc`/`body-fld-param` compliance), `BRIDGE-582` (RFC 3501 `nil` for empty address lists), `BRIDGE-563` (bounded Gluon RFC parser CPU/memory), `BRIDGE-561` (cancelled request status fix), `BRIDGE-615` (chunked `RemoveMessagesFromMailbox` — `remove_label` survival invariant verified live on Bridge v3.27.2 on 2026-12-26), and June–August 2026 security patches.
 
 - **Security patches (v3.25.0, 2026-06-01)** — Bridge ships "patch vulnerabilities for March 2026" (BRIDGE-483) and sanitises attachment filenames in user debug mode (BRIDGE-512). Proton flags this release as strongly recommended. Note that Bridge self-updates independently of the OS package manager, so `dpkg`/`rpm` version output can lag badly behind the running binary — always confirm with `protonmail-bridge --version`.
 - **MIME boundary generation is now stochastic (v3.25.0, BRIDGE-548)** — Bridge randomises MIME boundaries when building messages. Nothing in mailpouch keys off boundary strings, but any future logic that fingerprints or dedupes on raw MIME structure must not assume boundaries are stable across builds of the same message.

@@ -14,11 +14,13 @@
  * grant-store sync or restart (the in-process Settings UI revoke is immediate).
  */
 
-import type { ServiceAccountStore } from "../agents/service-account-store.js";
+import { formatServiceAccountBearer, type ServiceAccountStore } from "../agents/service-account-store.js";
 import type { AgentGrantStore } from "../agents/grant-store.js";
 import { isServiceAccountGrant } from "../agents/grant-store.js";
 import { PERMISSION_PRESETS, type PermissionPreset } from "../config/schema.js";
+import { defaultConfig, loadConfig } from "../config/loader.js";
 import type { GrantConditions } from "../agents/types.js";
+import { MCP_CLIENT_IDS, buildMcpClientTemplate, type McpClientId } from "../settings/mcp-clients.js";
 
 export interface AgentCliDeps {
   serviceAccounts: ServiceAccountStore;
@@ -29,10 +31,21 @@ export interface AgentCliDeps {
 }
 
 const USAGE = `Usage:
-  mailpouch agent issue --name <name> --preset <${PERMISSION_PRESETS.join("|")}> [--expires <iso8601>] [--folder a,b,c]
+  mailpouch agent issue --name <name> --preset <${PERMISSION_PRESETS.join("|")}> [--expires <iso8601>] [--folder a,b,c] [--client <${MCP_CLIENT_IDS.join("|")}>] [--url <mcp-url>]
   mailpouch agent list
   mailpouch agent revoke <client_id>
   mailpouch agent prune [--days <n>] [--dry-run]`;
+
+function defaultMcpUrl(): string {
+  const cn = (loadConfig() ?? defaultConfig()).connection;
+  const scheme = cn?.remoteTlsCertPath && cn?.remoteTlsKeyPath ? "https" : "http";
+  const rawHost = cn?.remoteHost || "127.0.0.1";
+  const host = rawHost === "0.0.0.0" || rawHost === "::" ? "127.0.0.1" : rawHost;
+  const urlHost = host.includes(":") ? `[${host}]` : host;
+  const port = cn?.remotePort ?? 8788;
+  const path = cn?.remotePath || "/mcp";
+  return `${scheme}://${urlHost}:${port}${path}`;
+}
 
 /** Parse `--flag value` / `--flag=value` pairs and positional args from argv. */
 function parseFlags(args: string[]): { flags: Record<string, string>; positional: string[] } {
@@ -89,12 +102,20 @@ export async function runAgentCli(argv: string[], deps: AgentCliDeps): Promise<n
       if (flags.folder) {
         conditions.folderAllowlist = flags.folder.split(",").map(s => s.trim()).filter(Boolean);
       }
+      const clientArg = flags.client?.trim() as McpClientId | undefined;
+      if (flags.client !== undefined && (!clientArg || !MCP_CLIENT_IDS.includes(clientArg))) {
+        err(`error: --client must be one of ${MCP_CLIENT_IDS.join(", ")}.`);
+        err(USAGE);
+        return 2;
+      }
+      const mcpUrl = flags.url?.trim() || defaultMcpUrl();
       const hasConditions = Object.keys(conditions).length > 0;
       const { account, clientSecret } = deps.serviceAccounts.issue({
         name,
         preset,
         conditions: hasConditions ? conditions : undefined,
       });
+      const bearerToken = formatServiceAccountBearer(account.clientId, clientSecret);
       deps.agentGrants.ensureActiveServiceGrant({
         clientId: account.clientId,
         clientName: account.clientName,
@@ -105,13 +126,32 @@ export async function runAgentCli(argv: string[], deps: AgentCliDeps): Promise<n
       out("");
       out(`  client_id:     ${account.clientId}`);
       out(`  client_secret: ${clientSecret}`);
+      out(`  bearer_token:  ${bearerToken}`);
       out(`  preset:        ${account.preset}`);
       if (account.conditions?.expiresAt) out(`  expires:       ${account.conditions.expiresAt}`);
       if (account.conditions?.folderAllowlist) out(`  folders:       ${account.conditions.folderAllowlist.join(", ")}`);
       out("");
-      out("Store the client_secret now — it is shown ONCE and cannot be recovered.");
-      out("Log in with: POST /oauth/token  grant_type=client_credentials");
-      out("  Authorization: Basic base64(client_id:client_secret)");
+      out("Store the client_secret / bearer_token now — it is shown ONCE and cannot be recovered.");
+      if (clientArg) {
+        const tpl = buildMcpClientTemplate(clientArg, {
+          mcpUrl,
+          bearerToken,
+          clientId: account.clientId,
+          clientSecret,
+        });
+        out("");
+        out(`Client config (${tpl.label}): ${tpl.configPath}`);
+        out(`Note: ${tpl.notes}`);
+        out("");
+        out(tpl.snippet);
+        if (tpl.envSnippet) {
+          out("");
+          out(tpl.envSnippet);
+        }
+      } else {
+        out("Use Authorization: Bearer <bearer_token> in your MCP client config (pass --client <id> for a ready-to-paste snippet),");
+        out("or log in via: POST /oauth/token  grant_type=client_credentials (Authorization: Basic base64(client_id:client_secret))");
+      }
       return 0;
     }
 

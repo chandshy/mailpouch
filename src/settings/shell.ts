@@ -356,6 +356,8 @@ ${buildStyles(cspNonce)}
       case 'submitServiceAccountModal': return submitServiceAccountModal();
       case 'revokeServiceAccount':      return revokeServiceAccount(el.dataset.id);
       case 'copySecret':                return copySecret();
+      case 'copyServiceBearer':         return copyServiceBearer();
+      case 'copyServiceSnippet':        return copyServiceSnippet();
       // Escalations
       case 'approveEscalation':         return approveEscalation(el.dataset.id);
       case 'denyEscalation':            return denyEscalation(el.dataset.id);
@@ -872,10 +874,37 @@ ${buildStyles(cspNonce)}
     });
   }
 
+  let _saTemplates = [];
+
+  function renderSelectedSaTemplate() {
+    const sel = document.getElementById('sa-client-select');
+    const pathEl = document.getElementById('sa-snippet-path');
+    const notesEl = document.getElementById('sa-snippet-notes');
+    const codeEl = document.getElementById('sa-out-snippet');
+    const envWrap = document.getElementById('sa-env-wrap');
+    const envEl = document.getElementById('sa-out-env');
+    if (!sel || !codeEl) return;
+    const tpl = _saTemplates.find(t => t.id === sel.value) || _saTemplates[0];
+    if (!tpl) return;
+    if (pathEl) pathEl.textContent = tpl.configPath || '';
+    if (notesEl) notesEl.textContent = tpl.notes || '';
+    codeEl.textContent = tpl.snippet || '';
+    if (envWrap && envEl) {
+      if (tpl.envSnippet) {
+        envWrap.style.display = '';
+        envEl.textContent = tpl.envSnippet;
+      } else {
+        envWrap.style.display = 'none';
+        envEl.textContent = '';
+      }
+    }
+  }
+
   function openServiceAccountModal() {
     const m = document.getElementById('sa-modal');
     if (!m) return;
     // Reset to the form view (hide any previously-revealed secret).
+    _saTemplates = [];
     document.getElementById('sa-form').style.display = '';
     document.getElementById('sa-secret').style.display = 'none';
     document.getElementById('sa-name').value = '';
@@ -886,6 +915,7 @@ ${buildStyles(cspNonce)}
   }
 
   function closeServiceAccountModal() {
+    _saTemplates = [];
     const m = document.getElementById('sa-modal');
     if (m) m.style.display = 'none';
     refreshAgents();
@@ -916,6 +946,35 @@ ${buildStyles(cspNonce)}
     document.getElementById('sa-secret').style.display = '';
     document.getElementById('sa-out-id').textContent = body.clientId;
     document.getElementById('sa-out-secret').textContent = body.clientSecret;
+    const bearerEl = document.getElementById('sa-out-bearer');
+    if (bearerEl) bearerEl.textContent = body.bearerToken || '';
+    _saTemplates = Array.isArray(body.templates) ? body.templates : [];
+    const sel = document.getElementById('sa-client-select');
+    if (sel) {
+      sel.textContent = '';
+      for (const tpl of _saTemplates) {
+        const opt = document.createElement('option');
+        opt.value = tpl.id;
+        opt.textContent = tpl.label;
+        sel.appendChild(opt);
+      }
+      sel.onchange = renderSelectedSaTemplate;
+      renderSelectedSaTemplate();
+    }
+  }
+
+  function copyServiceBearer() {
+    const bearer = document.getElementById('sa-out-bearer')?.textContent || '';
+    navigator.clipboard.writeText(bearer)
+      .then(() => toast('Copied dedicated Bearer token to clipboard.', 'ok'))
+      .catch(() => toast('Copy failed — select the text manually.', 'err'));
+  }
+
+  function copyServiceSnippet() {
+    const snippet = document.getElementById('sa-out-snippet')?.textContent || '';
+    navigator.clipboard.writeText(snippet)
+      .then(() => toast('Copied client config snippet to clipboard.', 'ok'))
+      .catch(() => toast('Copy failed — select the text manually.', 'err'));
   }
 
   function copySecret() {
@@ -1701,7 +1760,7 @@ ${buildStyles(cspNonce)}
         input.value = d.path;
         input.dispatchEvent(new Event('change'));
       } else {
-        toast('No cert.pem found under your home directory. Click Browse to pick one manually, or export a cert via Bridge → Help → Export TLS Certificate.', 'warn');
+        toast('No cert.pem or cert.cer found under your home directory. Click Browse to pick one manually, or export a cert via Bridge → Help → Export TLS Certificate.', 'warn');
       }
     } catch (e) {
       toast('Detection failed: ' + (e && e.message ? e.message : e), 'err');
@@ -2684,18 +2743,19 @@ ${buildStyles(cspNonce)}
   </div>
 </div>
 
-<div id="sa-modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:100;align-items:flex-start;justify-content:center">
-  <div style="max-width:520px;width:92%;margin-top:8vh;background:var(--surface);border-radius:var(--radius);padding:22px;color:var(--text);font-family:system-ui,sans-serif">
+<div id="sa-modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:100;align-items:flex-start;justify-content:center;overflow:auto">
+  <div style="max-width:600px;width:94%;margin:6vh auto;background:var(--surface);border-radius:var(--radius);padding:22px;color:var(--text);font-family:system-ui,sans-serif">
     <div style="font-size:16px;font-weight:700;margin-bottom:6px">Create service account</div>
     <div style="font-size:12px;color:var(--muted);margin-bottom:16px">
-      For headless agents (cron, CI, scheduled) that can't do interactive approval.
-      Issues a client_id + client_secret and pre-approves its grant. Log in via OAuth
-      <code>client_credentials</code>.
+      Dedicated, revocable credential with zero repeated approval popups. Works directly as an
+      <code>Authorization: Bearer</code> header in Antigravity, Codex, Grok, OpenCode, Hermes, Pi,
+      Claude Code, Cursor, Windsurf, VS Code, and Gemini CLI — or via OAuth
+      <code>client_credentials</code> for scripts/cron.
     </div>
     <div id="sa-form">
       <div class="field" style="margin-bottom:12px">
         <label style="font-size:12px;color:var(--text2)">Name</label>
-        <input type="text" id="sa-name" placeholder="e.g. nightly-triage-cron" maxlength="100" style="width:100%;padding:6px;margin-top:4px;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:6px;box-sizing:border-box">
+        <input type="text" id="sa-name" placeholder="e.g. antigravity-local" maxlength="100" style="width:100%;padding:6px;margin-top:4px;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:6px;box-sizing:border-box">
       </div>
       <div class="field" style="margin-bottom:12px">
         <label style="font-size:12px;color:var(--text2)">Preset</label>
@@ -2720,13 +2780,33 @@ ${buildStyles(cspNonce)}
       </div>
     </div>
     <div id="sa-secret" style="display:none">
-      <div style="font-size:13px;color:#f59e0b;margin-bottom:10px">⚠ Copy the secret now — it is shown once and cannot be recovered.</div>
-      <div style="font-size:12px;color:var(--text2)">client_id</div>
-      <div id="sa-out-id" style="font-family:monospace;background:var(--surface2);padding:8px;border-radius:6px;margin:4px 0 12px;word-break:break-all"></div>
-      <div style="font-size:12px;color:var(--text2)">client_secret</div>
-      <div id="sa-out-secret" style="font-family:monospace;background:var(--surface2);padding:8px;border-radius:6px;margin:4px 0 16px;word-break:break-all"></div>
+      <div style="font-size:13px;color:#f59e0b;margin-bottom:10px">⚠ Copy the secret/token now — it is shown once and cannot be recovered.</div>
+      <div style="font-size:12px;color:var(--text2)">Dedicated Bearer Token (<code>Authorization: Bearer …</code>)</div>
+      <div id="sa-out-bearer" style="font-family:monospace;font-size:12px;background:var(--surface2);padding:8px;border-radius:6px;margin:4px 0 8px;word-break:break-all"></div>
+      <div style="margin-bottom:12px">
+        <button class="btn btn-ghost" type="button" data-action="copyServiceBearer">Copy Bearer token</button>
+      </div>
+      <div class="field" style="margin-bottom:10px">
+        <label for="sa-client-select" style="font-size:12px;color:var(--text2)">Client config snippet</label>
+        <select id="sa-client-select" style="width:100%;padding:6px;margin-top:4px;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:6px"></select>
+        <div id="sa-snippet-path" style="font-size:11px;color:var(--muted);margin-top:6px;font-family:monospace"></div>
+        <div id="sa-snippet-notes" style="font-size:11px;color:var(--muted);margin-top:4px"></div>
+        <pre id="sa-out-snippet" style="font-family:monospace;font-size:11px;background:var(--surface2);padding:10px;border-radius:6px;margin:6px 0 8px;overflow:auto;white-space:pre-wrap;word-break:break-all"></pre>
+        <div id="sa-env-wrap" style="display:none">
+          <div style="font-size:11px;color:var(--text2)">Optional env-var variant</div>
+          <pre id="sa-out-env" style="font-family:monospace;font-size:11px;background:var(--surface2);padding:10px;border-radius:6px;margin:4px 0 8px;overflow:auto;white-space:pre-wrap;word-break:break-all"></pre>
+        </div>
+        <button class="btn btn-ghost" type="button" data-action="copyServiceSnippet">Copy snippet</button>
+      </div>
+      <details style="margin:10px 0 14px;font-size:12px">
+        <summary style="cursor:pointer;color:var(--text2)">OAuth <code>client_id</code> / <code>client_secret</code></summary>
+        <div style="font-size:12px;color:var(--text2);margin-top:8px">client_id</div>
+        <div id="sa-out-id" style="font-family:monospace;background:var(--surface2);padding:8px;border-radius:6px;margin:4px 0 10px;word-break:break-all"></div>
+        <div style="font-size:12px;color:var(--text2)">client_secret</div>
+        <div id="sa-out-secret" style="font-family:monospace;background:var(--surface2);padding:8px;border-radius:6px;margin:4px 0 10px;word-break:break-all"></div>
+        <button class="btn btn-ghost" type="button" data-action="copySecret">Copy</button>
+      </details>
       <div style="display:flex;justify-content:flex-end;gap:8px">
-        <button class="btn btn-ghost" data-action="copySecret">Copy</button>
         <button class="btn btn-primary" data-action="closeServiceAccountModal">Done</button>
       </div>
     </div>

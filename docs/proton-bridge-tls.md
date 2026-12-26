@@ -17,9 +17,9 @@ Bridge itself uses proper CA-signed certificates and certificate pinning for its
    - Some versions: Settings → Help → Export TLS Certificate
 3. Click **Export**
 4. Choose a save location
-5. Bridge saves two files:
-   - `cert.pem` — the public certificate (X.509 in PEM format)
-   - `key.pem` — the private key (PEM format)
+5. Bridge saves:
+   - **macOS / Linux**: `cert.pem` (X.509 public certificate, PEM) and `key.pem` (private key, PEM)
+   - **Windows (Bridge v3.27.3+)**: `cert.cer` only (PEM-encoded X.509 public certificate with `CN=Proton Mail Bridge`, `IsCA: false`, no `key.pem`). Older Windows versions exported `cert.pem` + `key.pem`.
 
 ### Via Bridge CLI (Linux/headless)
 
@@ -32,14 +32,14 @@ cert install    # installs to system trust store (macOS)
 # export via the interactive menu
 ```
 
-## cert.pem vs key.pem
+## cert.pem / cert.cer vs key.pem
 
 | File | Contents | Used by |
 |------|----------|---------|
-| `cert.pem` | X.509 public certificate in PEM format | Email clients to verify the Bridge server's identity |
-| `key.pem` | Private key corresponding to the certificate | Bridge itself only; do NOT share or use in client config |
+| `cert.pem` / `cert.cer` | X.509 public certificate in PEM format (`cert.cer` on Windows Bridge v3.27.3+) | Email clients to verify the Bridge server's identity |
+| `key.pem` | Private key corresponding to the certificate (not exported on Windows Bridge v3.27.3+) | Bridge itself only; do NOT share or use in client config |
 
-**For the MCP server (and all IMAP/SMTP clients), only `cert.pem` is needed.** The private key (`key.pem`) stays with Bridge and should never be read by email clients.
+**For the MCP server (and all IMAP/SMTP clients), only `cert.pem` (or `cert.cer` on Windows) is needed.** The private key (`key.pem`) stays with Bridge and should never be read by email clients.
 
 Load `cert.pem` as a trusted CA certificate in Node.js:
 ```javascript
@@ -143,7 +143,7 @@ new ImapFlow({
 
 The MCP server (`src/services/simple-imap-service.ts` and `src/services/smtp-service.ts`) handles cert loading with this logic:
 
-1. If `bridgeCertPath` is a directory, look for `cert.pem` inside it
+1. If `bridgeCertPath` is a directory, look for `cert.pem` inside it, falling back to `cert.cer` (Windows Bridge v3.27.3+) if `cert.pem` is absent
 2. If `bridgeCertPath` is a file, use it directly
 3. If the file can be read, set `tls.ca = [certContent]` — proper trust without disabling validation
 4. If the file cannot be read (stat error, file not found), fail closed unless
@@ -217,13 +217,11 @@ Pass via `tls.ca` as above.
 
 ### Windows
 
-Option 1 — Import to Windows Certificate Store:
-1. Double-click `cert.pem`
-2. Select "Install Certificate"
-3. Choose "Local Machine" → "Trusted Root Certification Authorities"
+Option 1 — Bridge native installer (v3.27.3+, `BRIDGE-719`/`BRIDGE-720`) or manual import to Windows Certificate Store:
+1. Approve Bridge's certificate installation prompt (or double-click `cert.cer` / `cert.pem` → "Install Certificate" → "Local Machine" → "Trusted Root Certification Authorities")
 
 Option 2 — Node.js only:
-Pass via `tls.ca` as above. Note: Node.js on Windows does NOT automatically use the Windows certificate store (unlike browsers), so even if the cert is trusted system-wide, you still need to pass it via `tls.ca` for Node.js applications.
+Pass via `tls.ca` (`bridgeCertPath`) as above. MailPouch accepts both `cert.pem` and Bridge v3.27.3's `CA:FALSE` `cert.cer` export. Note: Node.js on Windows does NOT automatically use the Windows certificate store (unlike browsers), so even if Bridge installs the cert into the Windows Root store, you still need to pass it via `tls.ca` for Node.js applications.
 
 ## Known TLS Issues
 

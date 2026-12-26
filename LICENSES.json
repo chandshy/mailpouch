@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-01",
+  "generatedAt": "2026-12-26",
   "rootPackage": "mailpouch@4.0.6",
   "deps": [
     {
@@ -9,17 +9,17 @@
     },
     {
       "name": "@modelcontextprotocol/sdk",
-      "version": "1.32.2",
+      "version": "1.32.3",
       "license": "MIT"
     },
     {
       "name": "@napi-rs/keyring",
-      "version": "2.1.2",
+      "version": "2.1.3",
       "license": "MIT"
     },
     {
       "name": "@napi-rs/keyring-linux-x64-gnu",
-      "version": "2.1.2",
+      "version": "2.1.3",
       "license": "MIT"
     },
     {
@@ -28,13 +28,13 @@
       "license": "MIT"
     },
     {
-      "name": "@selderee/plugin-htmlparser2",
-      "version": "0.12.0",
-      "license": "MIT"
+      "name": "@zone-eu/mailsplit",
+      "version": "5.4.31",
+      "license": "(MIT OR EUPL-1.1+)"
     },
     {
       "name": "@zone-eu/mailsplit",
-      "version": "5.4.31",
+      "version": "5.4.33",
       "license": "(MIT OR EUPL-1.1+)"
     },
     {
@@ -128,34 +128,9 @@
       "license": "MIT"
     },
     {
-      "name": "deepmerge-ts",
-      "version": "8.0.2",
-      "license": "BSD-3-Clause"
-    },
-    {
       "name": "depd",
       "version": "2.0.0",
       "license": "MIT"
-    },
-    {
-      "name": "dom-serializer",
-      "version": "2.0.0",
-      "license": "MIT"
-    },
-    {
-      "name": "domelementtype",
-      "version": "2.3.0",
-      "license": "BSD-2-Clause"
-    },
-    {
-      "name": "domhandler",
-      "version": "5.0.3",
-      "license": "BSD-2-Clause"
-    },
-    {
-      "name": "domutils",
-      "version": "3.2.2",
-      "license": "BSD-2-Clause"
     },
     {
       "name": "dunder-proto",
@@ -176,16 +151,6 @@
       "name": "encoding-japanese",
       "version": "2.5.0",
       "license": "MIT"
-    },
-    {
-      "name": "entities",
-      "version": "4.5.0",
-      "license": "BSD-2-Clause"
-    },
-    {
-      "name": "entities",
-      "version": "7.0.1",
-      "license": "BSD-2-Clause"
     },
     {
       "name": "es-define-property",
@@ -304,17 +269,7 @@
     },
     {
       "name": "hono",
-      "version": "4.13.23",
-      "license": "MIT"
-    },
-    {
-      "name": "html-to-text",
-      "version": "10.0.1",
-      "license": "MIT"
-    },
-    {
-      "name": "htmlparser2",
-      "version": "10.1.0",
+      "version": "4.13.28",
       "license": "MIT"
     },
     {
@@ -329,7 +284,7 @@
     },
     {
       "name": "imapflow",
-      "version": "2.12.2",
+      "version": "2.15.0",
       "license": "MIT"
     },
     {
@@ -378,11 +333,6 @@
       "license": "MIT"
     },
     {
-      "name": "leac",
-      "version": "0.7.0",
-      "license": "MIT"
-    },
-    {
       "name": "libbase64",
       "version": "1.4.1",
       "license": "MIT"
@@ -399,12 +349,12 @@
     },
     {
       "name": "linkify-it",
-      "version": "6.1.0",
+      "version": "6.1.2",
       "license": "MIT"
     },
     {
       "name": "mailparser",
-      "version": "3.15.1",
+      "version": "3.15.14",
       "license": "MIT"
     },
     {
@@ -449,7 +399,12 @@
     },
     {
       "name": "nodemailer",
-      "version": "10.6.2",
+      "version": "11.4.0",
+      "license": "MIT-0"
+    },
+    {
+      "name": "nodemailer",
+      "version": "10.6.7",
       "license": "MIT-0"
     },
     {
@@ -478,11 +433,6 @@
       "license": "ISC"
     },
     {
-      "name": "parseley",
-      "version": "0.13.1",
-      "license": "MIT"
-    },
-    {
       "name": "parseurl",
       "version": "1.3.3",
       "license": "MIT"
@@ -495,11 +445,6 @@
     {
       "name": "path-to-regexp",
       "version": "8.4.2",
-      "license": "MIT"
-    },
-    {
-      "name": "peberminta",
-      "version": "0.10.0",
       "license": "MIT"
     },
     {
@@ -580,11 +525,6 @@
     {
       "name": "safer-buffer",
       "version": "2.1.2",
-      "license": "MIT"
-    },
-    {
-      "name": "selderee",
-      "version": "0.12.0",
       "license": "MIT"
     },
     {

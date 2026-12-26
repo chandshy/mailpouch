@@ -42,7 +42,27 @@ describe("mailpouch agent CLI", () => {
     const printed = h.out.join("\n");
     expect(printed).toContain("client_id:");
     expect(printed).toContain("client_secret:");
+    expect(printed).toContain("bearer_token:  mp_sa_");
     expect(printed).toMatch(/shown ONCE/i);
+  });
+
+  it("issue prints ready-to-paste client snippets with --client and rejects unknown clients", async () => {
+    const h = harness();
+    for (const client of ["antigravity", "codex", "opencode"]) {
+      h.out.length = 0;
+      const code = await runAgentCli(
+        ["issue", "--name", `acct-${client}`, "--preset", "read_only", "--client", client, "--url", "http://127.0.0.1:8788/mcp"],
+        h.deps,
+      );
+      expect(code).toBe(0);
+      const out = h.out.join("\n");
+      expect(out).toContain("mp_sa_");
+      if (client === "opencode") expect(out).toContain('"oauth": false');
+      if (client === "codex") expect(out).toContain("http_headers");
+    }
+    const bad = await runAgentCli(["issue", "--name", "bad", "--preset", "read_only", "--client", "nope"], h.deps);
+    expect(bad).toBe(2);
+    expect(h.err.join("\n")).toMatch(/--client must be one of/i);
   });
 
   it("issue parses --expires and --folder into grant conditions", async () => {

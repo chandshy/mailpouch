@@ -48,7 +48,12 @@ describe("classifyError", () => {
     });
 
     it("classifies Proton Bridge's exact local-login rejections as auth", () => {
-      for (const m of ["4 NO no such user", "454 4.7.0 invalid username or password", "Incorrect login credentials"]) {
+      for (const m of [
+        "4 NO no such user",
+        "454 4.7.0 invalid username or password",
+        "Incorrect login credentials",
+        "The account is not available in Bridge. Verify the outgoing server settings in your mail client and try again",
+      ]) {
         expect(classifyError(new Error(m)).category).toBe("auth");
       }
       // imapflow surfaces responseText on a shaped error too.

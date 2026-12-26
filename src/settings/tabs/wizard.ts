@@ -85,7 +85,7 @@ export function buildWizardHtml(p: WizardParams): string {
             <div class="wiz-prereq-icon">🔒</div>
             <div>
               <div class="wiz-prereq-name">Proton Bridge</div>
-              <div class="wiz-prereq-desc">Must be installed, running, and signed in.
+              <div class="wiz-prereq-desc">Must be installed, running, and signed in (requires a paid Proton Mail plan).
                 <a href="https://proton.me/mail/bridge" target="_blank" rel="noopener" style="color:var(--primary)">Download →</a>
               </div>
             </div>
@@ -93,7 +93,7 @@ export function buildWizardHtml(p: WizardParams): string {
           <div class="wiz-prereq">
             <div class="wiz-prereq-icon">⬡</div>
             <div>
-              <div class="wiz-prereq-name">Node.js 20+</div>
+              <div class="wiz-prereq-name">Node.js 22+</div>
               <div class="wiz-prereq-desc">Check with <code style="background:var(--surface3);padding:1px 5px;border-radius:3px;font-size:11px">node --version</code></div>
             </div>
           </div>
@@ -150,16 +150,16 @@ export function buildWizardHtml(p: WizardParams): string {
 
         <div style="margin-bottom:20px">
           <div class="field">
-            <label>Path to the exported cert.pem file <span style="color:var(--muted);font-weight:400">(optional)</span></label>
+            <label>Path to the exported cert.pem / cert.cer file <span style="color:var(--muted);font-weight:400">(optional)</span></label>
             <div style="display:flex;gap:8px;align-items:center">
               <input type="text" id="wiz-cert-path" placeholder="${p.certBrowsePlaceholderAttr}"
-                aria-label="Path to the exported cert.pem file" style="flex:1">
-              <button class="btn btn-ghost" type="button" data-action="wizDetectCert" style="white-space:nowrap" title="Scan home directory for cert.pem">Detect</button>
-              <button class="btn btn-ghost" type="button" data-action="wizUploadCertClick" style="white-space:nowrap" title="Choose a cert.pem file from your disk">📁 Browse</button>
-              <input type="file" id="wiz-cert-file" accept=".pem,.crt" style="display:none" data-change="wizUploadCertChange">
+                aria-label="Path to the exported cert.pem or cert.cer file" style="flex:1">
+              <button class="btn btn-ghost" type="button" data-action="wizDetectCert" style="white-space:nowrap" title="Scan home directory for cert.pem or cert.cer">Detect</button>
+              <button class="btn btn-ghost" type="button" data-action="wizUploadCertClick" style="white-space:nowrap" title="Choose a cert.pem or cert.cer file from your disk">📁 Browse</button>
+              <input type="file" id="wiz-cert-file" accept=".pem,.crt,.cer" style="display:none" data-change="wizUploadCertChange">
             </div>
             <div class="hint">
-              Export from Bridge → Help → Export TLS Certificate, then enter the path to <code style="background:var(--surface3);padding:1px 5px;border-radius:3px;font-size:11px">cert.pem</code>.<br>
+              Export from Bridge → Help → Export TLS Certificate, then enter the path to <code style="background:var(--surface3);padding:1px 5px;border-radius:3px;font-size:11px">cert.pem</code> (or <code style="background:var(--surface3);padding:1px 5px;border-radius:3px;font-size:11px">cert.cer</code> on Windows).<br>
               ${p.certPlatformHint}
             </div>
           </div>

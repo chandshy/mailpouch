@@ -106,12 +106,12 @@ export function buildSetupHtml(p: SetupParams): string {
       <fieldset>
         <legend>Bridge TLS Certificate (optional but recommended)</legend>
         <div class="field">
-          <label for="bridge-cert">Path to the exported cert.pem file</label>
+          <label for="bridge-cert">Path to the exported cert.pem / cert.cer file</label>
           <div style="display:flex;gap:8px;align-items:center">
             <input type="text" id="bridge-cert" placeholder="${p.certBrowsePlaceholderAttr}" style="flex:1">
-            <button class="btn btn-ghost" type="button" data-action="detectCertPath" style="white-space:nowrap" title="Scan home directory for cert.pem">Detect</button>
-            <button class="btn btn-ghost" type="button" data-action="uploadCertBridge" style="white-space:nowrap" title="Choose a cert.pem file from your disk">📁 Browse</button>
-            <input type="file" id="bridge-cert-file" accept=".pem,.crt" style="display:none" data-change="uploadCertChange" data-target="bridge-cert">
+            <button class="btn btn-ghost" type="button" data-action="detectCertPath" style="white-space:nowrap" title="Scan home directory for cert.pem or cert.cer">Detect</button>
+            <button class="btn btn-ghost" type="button" data-action="uploadCertBridge" style="white-space:nowrap" title="Choose a cert.pem or cert.cer file from your disk">📁 Browse</button>
+            <input type="file" id="bridge-cert-file" accept=".pem,.crt,.cer" style="display:none" data-change="uploadCertChange" data-target="bridge-cert">
           </div>
           <div class="hint">
             Export from Bridge → Help → Export TLS Certificate, then click Browse to pick the file (or Detect to auto-scan your home directory).<br>

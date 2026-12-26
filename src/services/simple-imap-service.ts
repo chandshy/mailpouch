@@ -119,6 +119,8 @@ export class SimpleIMAPService {
   /** True when TLS certificate validation is disabled (no Bridge cert configured). */
   insecureTls = false;
 
+  constructor(private readonly onVerifiedMove?: (folder: string, uid: string) => void) {}
+
   /**
    * Rough byte estimate for a single cached EmailMessage.
    * Counts only the variable-length string fields; constant overhead is negligible.
@@ -2010,6 +2012,7 @@ export class SimpleIMAPService {
         throw new Error(`Move of email ${emailId} from ${folder} to ${targetFolder} was accepted but could not be verified present in the target — likely a no-op from a union mailbox (e.g. All Mail). Pass the message's real source folder.`);
       }
 
+      this.onVerifiedMove?.(folder, emailId);
       logger.info(`Email ${emailId} moved from ${folder} to ${targetFolder}`, 'IMAPService');
       this.clearFolderCache(); // folder counts changed → next get_folders refetches
       return true;
@@ -2336,6 +2339,14 @@ export class SimpleIMAPService {
     // server "accepts" from the All Mail union but doesn't perform would
     // otherwise count as a false success.
     const verifyJobs: Array<{ folder: string; accepted: string[]; midMap: Map<string, string>; relocated: Set<string>; uidplus: boolean }> = [];
+    const notifiedMoves = new Set<string>();
+    const notifyVerifiedMove = (srcFolder: string | undefined, uid: string): void => {
+      if (srcFolder === undefined) return;
+      const key = `${srcFolder}:${uid}`;
+      if (notifiedMoves.has(key)) return;
+      notifiedMoves.add(key);
+      this.onVerifiedMove?.(srcFolder, uid);
+    };
     for (const [folder, ids] of emailsByFolder.entries()) {
       // Source == target → no-op (incl. the All Mail union, which "accepts" the
       // move silently while moving nothing). Count as success, don't issue it.
@@ -2354,6 +2365,7 @@ export class SimpleIMAPService {
         results.errors.push(...copied.errors);
         continue;
       }
+      const relocated = new Set<string>(); // source uids the server (UIDPLUS) confirmed moved
       const lock = await this.client.getMailboxLock(folder);
       try {
         assertE2EUidPlusCapability(this.client.capabilities);
@@ -2387,7 +2399,6 @@ export class SimpleIMAPService {
         // Capture Message-IDs BEFORE the move (it removes them from the source).
         const midMap = await this.fetchMessageIdsForUids(present);
         const accepted: string[] = [];
-        const relocated = new Set<string>(); // source uids the server (UIDPLUS) confirmed moved
         let uidplus = false;
         await this.chunkedBatchOp({
           present,
@@ -2406,6 +2417,7 @@ export class SimpleIMAPService {
         verifyJobs.push({ folder, accepted, midMap, relocated, uidplus });
       } finally {
         lock.release();
+        for (const uid of relocated) notifyVerifiedMove(folder, uid);
       }
     }
 
@@ -2416,6 +2428,7 @@ export class SimpleIMAPService {
       verifyJobs, targetFolder,
       (f, mids) => this.findMessageIdsInFolder(f, mids),
       (uid, src) => `Move of UID ${uid} from ${src} to ${targetFolder} was accepted but could not be verified present in the target — likely a no-op from a union mailbox (e.g. All Mail). Pass the message's real source folder.`,
+      (uid, folder) => notifyVerifiedMove(folder, uid),
     );
     results.success += verified.success;
     results.failed += verified.failed;

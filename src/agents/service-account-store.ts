@@ -247,6 +247,28 @@ function isNoEntryError(error: unknown): boolean {
   return isRecord(error) && error.code === "ENOENT";
 }
 
+export const SERVICE_ACCOUNT_BEARER_PREFIX = "mp_sa_";
+
+const SA_CLIENT_ID_RE = /^pmc_[0-9a-f]{32}$/;
+const SA_CLIENT_SECRET_RE = /^[A-Za-z0-9_-]{16,256}$/;
+
+/** Format a direct per-agent service-account bearer token (`mp_sa_<clientId>.<clientSecret>`). */
+export function formatServiceAccountBearer(clientId: string, clientSecret: string): string {
+  return `${SERVICE_ACCOUNT_BEARER_PREFIX}${clientId}.${clientSecret}`;
+}
+
+/** Parse a direct per-agent service-account bearer token. Returns null for any other string. */
+export function parseServiceAccountBearer(token: string): { clientId: string; clientSecret: string } | null {
+  if (!token.startsWith(SERVICE_ACCOUNT_BEARER_PREFIX)) return null;
+  const rest = token.slice(SERVICE_ACCOUNT_BEARER_PREFIX.length);
+  const dot = rest.indexOf(".");
+  if (dot <= 0) return null;
+  const clientId = rest.slice(0, dot);
+  const clientSecret = rest.slice(dot + 1);
+  if (!SA_CLIENT_ID_RE.test(clientId) || !SA_CLIENT_SECRET_RE.test(clientSecret)) return null;
+  return { clientId, clientSecret };
+}
+
 /** Validate persisted records before letting their mere presence authorize a grant. */
 function isValidAuthorizationAccount(value: unknown): value is ServiceAccount {
   if (!isRecord(value)) return false;

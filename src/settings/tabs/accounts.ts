@@ -68,9 +68,9 @@ export function buildAccountsHtml(p: AccountsParams): string {
         <label style="font-size:12px;color:var(--text2)">Bridge TLS cert path (Bridge accounts only)</label>
         <div style="display:flex;gap:6px;align-items:center;margin-top:4px">
           <input type="text" id="af-cert" placeholder="${p.certBrowsePlaceholderAttr}" style="flex:1;padding:6px;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:var(--radius-sm);box-sizing:border-box">
-          <button class="btn btn-ghost" type="button" data-action="detectCertPathAf" style="white-space:nowrap;padding:6px 10px" title="Scan home directory for cert.pem">Detect</button>
-          <button class="btn btn-ghost" type="button" data-action="uploadCertAf" style="white-space:nowrap;padding:6px 10px" title="Choose a cert.pem file from your disk">📁 Browse</button>
-          <input type="file" id="af-cert-file" accept=".pem,.crt" style="display:none" data-change="uploadCertChange" data-target="af-cert">
+          <button class="btn btn-ghost" type="button" data-action="detectCertPathAf" style="white-space:nowrap;padding:6px 10px" title="Scan home directory for cert.pem or cert.cer">Detect</button>
+          <button class="btn btn-ghost" type="button" data-action="uploadCertAf" style="white-space:nowrap;padding:6px 10px" title="Choose a cert.pem or cert.cer file from your disk">📁 Browse</button>
+          <input type="file" id="af-cert-file" accept=".pem,.crt,.cer" style="display:none" data-change="uploadCertChange" data-target="af-cert">
         </div>
       </div>
       <input type="hidden" id="af-id">

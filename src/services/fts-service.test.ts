@@ -215,6 +215,18 @@ describeMaybe("FtsIndexService", () => {
     });
   });
 
+  it("removes only the old location and preserves unrelated search rows", () => {
+    svc.upsertMany([
+      sampleRecord({ id: "20", storageKey: "source", folder: "INBOX", subject: "Receipt pending" }),
+      sampleRecord({ id: "20", storageKey: "sent", folder: "Sent", subject: "Receipt sent" }),
+      sampleRecord({ id: "21", storageKey: "archived", folder: "Archive", subject: "Receipt archived" }),
+    ]);
+
+    expect(svc.removeByLocation("Inbox", "20")).toBe(true);
+    expect(svc.removeByLocation("INBOX", "20")).toBe(false);
+    expect(svc.search({ query: "receipt" }).map(hit => hit.folder).sort()).toEqual(["Archive", "Sent"]);
+  });
+
   it("remove drops a record", () => {
     svc.upsert(sampleRecord({ id: "doomed", body: "to be removed" }));
     expect(svc.remove("doomed")).toBe(true);

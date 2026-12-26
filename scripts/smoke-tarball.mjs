@@ -38,7 +38,11 @@ try {
   let packReport;
   try {
     const parsed = JSON.parse(packRes.stdout);
-    packReport = Array.isArray(parsed) ? parsed[0] : parsed;
+    packReport = Array.isArray(parsed)
+      ? parsed[0]
+      : typeof parsed?.filename === "string"
+        ? parsed
+        : (parsed?.[pkg.name] ?? Object.values(parsed ?? {})[0]);
   } catch (error) {
     throw new Error(`npm pack returned invalid JSON metadata: ${error.message}`);
   }

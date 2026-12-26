@@ -185,6 +185,16 @@ describe("AgentGrantStore", () => {
     expect(s2.get("pmc_1")?.status).toBe("pending");
   });
 
+  it("createPending supersedes older pending grants from the same clientName + IP", () => {
+    const s = new AgentGrantStore(path);
+    s.createPending({ clientId: "pmc_old", clientName: "Google Antigravity", registeredFromIp: "127.0.0.1" });
+    s.createPending({ clientId: "pmc_other_ip", clientName: "Google Antigravity", registeredFromIp: "10.0.0.5" });
+    s.createPending({ clientId: "pmc_new", clientName: "Google Antigravity", registeredFromIp: "127.0.0.1" });
+    expect(s.get("pmc_old")).toBeUndefined();
+    expect(s.get("pmc_other_ip")?.status).toBe("pending");
+    expect(s.get("pmc_new")?.status).toBe("pending");
+  });
+
   it("createPending records and persists the registering IP for the approval card", () => {
     const s1 = new AgentGrantStore(path);
     const g = s1.createPending({ clientId: "pmc_ip", clientName: "Remote Agent", registeredFromIp: "192.168.1.50" });

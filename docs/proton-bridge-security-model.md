@@ -64,6 +64,9 @@ Bridge Settings → **Export TLS certificates** (saves cert + private key to use
 
 | Version | Date | Change |
 |---|---|---|
+| v3.27.3 | 2026-12-18 | Added native Windows TLS cert installation into user Root store (`BRIDGE-719`/`BRIDGE-720`); Windows export now emits `cert.cer` only (`IsCA: false`, no `key.pem`) |
+| v3.27.2 | 2026-11-06 | Added Linux `oo7` keyring support via `secret-service` D-Bus API (`BRIDGE-699`) |
+| v3.27.0 | 2026-09-09 | Added maximum MIME structure depth (`BRIDGE-616`) and August 2026 security patches (`BRIDGE-622`) |
 | v3.22.0 | 2026-02-11 | Added FIDO2 hardware key support for 2FA |
 | v3.21.2 | 2025-07-21 | **Improved security by not allowing potentially invalid certificates to be accepted** |
 | v3.16.0 | 2025-01-13 | Added IMAP AUTHENTICATE PLAIN support |

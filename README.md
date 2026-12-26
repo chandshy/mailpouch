@@ -24,7 +24,7 @@ It is real because the primitives are real: OAuth 2.1 with PKCE S256, RFC 7591 d
 
 This is an **unofficial third-party tool** that connects to Proton Mail through Proton Bridge's local IMAP/SMTP surface. It is **not affiliated with, endorsed by, or authored by Proton AG**.
 
-Proton's Terms of Service ([proton.me/legal/terms](https://proton.me/legal/terms)) §2.10 prohibits "accessing the Services through automated means (including but not limited to bots, scripts, or similar technologies)". The textual reading covers agentic / scripted workloads against Bridge even though Bridge itself is a sanctioned surface.
+Proton's Terms of Service ([proton.me/legal/terms](https://proton.me/legal/terms)) §2.10 prohibits "accessing the Services through automated means (including but not limited to bots, scripts, or similar technologies) in a manner that is distinguishable from the standard client behavior of human users, that deviates significantly from normal usage patterns, that exhibits characteristics of abuse, or that attempts to circumvent the Company's security controls". The textual reading can cover high-rate or autonomous agentic workloads against Bridge even though Bridge itself is a sanctioned surface.
 
 This server is designed to keep access **user-initiated**, not autonomous:
 
@@ -47,7 +47,7 @@ Your emails are decrypted on your own machine by Proton Bridge. Message content 
 
 ## Quick Start (zero to running)
 
-Prereq: [Proton Bridge](https://proton.me/mail/bridge) installed, running, and signed in.
+Prereq: [Proton Bridge](https://proton.me/mail/bridge) installed, running, and signed in (requires a paid Proton Mail plan).
 
 1. **Add the MCP server to your client.** This one form works whether or not mailpouch is globally installed:
 

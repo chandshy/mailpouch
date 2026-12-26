@@ -214,6 +214,11 @@ export class OAuthHandlers {
    *  this module stays free of the agents-layer import. When absent, the
    *  client_credentials grant is rejected (deployment issued no service accounts). */
   private readonly verifyClientCredentials?: (clientId: string, secret: string) => boolean;
+  /** Checks whether an interactive client may rotate a refresh token. Injected
+   *  so this module stays free of the agents-layer import. */
+  private readonly canRefreshClient?: (clientId: string) => boolean;
+  /** Enforce issuing-IP binding on refresh_token rotation (default true). */
+  private readonly pinTokenIp: boolean;
 
   constructor(
     store: OAuthStore,
@@ -222,6 +227,8 @@ export class OAuthHandlers {
     onClientRegistered?: (c: { client_id: string; client_name?: string; ip?: string }) => void,
     ipExtractor?: (req: IncomingMessage) => string,
     verifyClientCredentials?: (clientId: string, secret: string) => boolean,
+    canRefreshClient?: (clientId: string) => boolean,
+    pinTokenIp = true,
   ) {
     this.store = store;
     this.cfg = cfg;
@@ -229,6 +236,8 @@ export class OAuthHandlers {
     this.onClientRegistered = onClientRegistered;
     this.ipExtractor = ipExtractor;
     this.verifyClientCredentials = verifyClientCredentials;
+    this.canRefreshClient = canRefreshClient;
+    this.pinTokenIp = pinTokenIp;
     // Authorize is always automatic-consent (there is no admin password): the
     // per-agent grant Approve/Deny is the only human gate (see handleAuthorizeGet).
   }
@@ -272,7 +281,7 @@ export class OAuthHandlers {
       registration_endpoint: `${this.cfg.issuer}/oauth/register`,
       revocation_endpoint: `${this.cfg.issuer}/oauth/revoke`,
       response_types_supported: ["code"],
-      grant_types_supported: ["authorization_code", "client_credentials"],
+      grant_types_supported: ["authorization_code", "refresh_token", "client_credentials"],
       code_challenge_methods_supported: ["S256"],
       // "none" for the public authorization_code (PKCE) flow; basic/post for
       // service-account client_credentials login.
@@ -331,21 +340,16 @@ export class OAuthHandlers {
     const client = this.store.registerClient({
       client_name: sanitizedName,
       redirect_uris: uris,
-      grant_types: ["authorization_code"],
+      grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],
       token_endpoint_auth_method: "none",      // Public client — PKCE is mandatory anyway
       scope: SCOPES.join(" "),
     });
 
-    // Fire-and-forget: let the transport create the pending AgentGrant so
-    // the user can approve in the settings UI. Handler errors are swallowed
-    // — DCR itself succeeded and the caller should still get their client_id.
-    try {
-      const ip = this.ipExtractor?.(req);
-      this.onClientRegistered?.({ client_id: client.client_id, client_name: client.client_name, ip });
-    }
-    catch (hookErr) { logger.warn("onClientRegistered hook threw (non-fatal)", "OAuth", hookErr); }
-
+    // Do NOT create a pending grant or trigger an approval popup on DCR alone:
+    // background MCP probes frequently call /oauth/register and abandon the
+    // flow without completing PKCE. The pending grant is created in handleToken()
+    // once the client actually proves PKCE and obtains a token.
     json(res, 201, client);
     return { handled: true };
   }
@@ -431,8 +435,11 @@ export class OAuthHandlers {
     if (grantType === "client_credentials") {
       return this.handleClientCredentials(req, res, body);
     }
+    if (grantType === "refresh_token") {
+      return this.handleRefreshToken(req, res, body);
+    }
     if (grantType !== "authorization_code") {
-      error(res, 400, "unsupported_grant_type", `Supported grant types: authorization_code, client_credentials; got ${grantType}.`);
+      error(res, 400, "unsupported_grant_type", `Supported grant types: authorization_code, refresh_token, client_credentials; got ${grantType}.`);
       return { handled: true };
     }
 
@@ -472,15 +479,91 @@ export class OAuthHandlers {
       return { handled: true };
     }
 
+    const ip = this.ipExtractor ? this.ipExtractor(req) : clientIp(req);
     const issued = this.store.issueToken({
       clientId: auth.clientId,
       scopes: auth.scopes,
       resource: auth.resource ?? resource,
-      issuedFromIp: clientIp(req),
+      issuedFromIp: ip,
     });
+    const refresh = this.store.issueRefreshToken({
+      clientId: auth.clientId,
+      scopes: auth.scopes,
+      resource: auth.resource ?? resource,
+      issuedFromIp: ip,
+    });
+
+    // Defer pending-grant creation (and approval prompt) until PKCE succeeds.
+    try {
+      const registered = this.store.getClient(auth.clientId);
+      this.onClientRegistered?.({
+        client_id: auth.clientId,
+        client_name: registered?.client_name,
+        ip,
+      });
+    } catch (hookErr) {
+      logger.warn("onClientRegistered hook threw (non-fatal)", "OAuth", hookErr);
+    }
 
     json(res, 200, {
       access_token: issued.token,
+      refresh_token: refresh.token,
+      token_type: "Bearer",
+      expires_in: Math.floor((issued.expiresAt - Date.now()) / 1000),
+      scope: issued.scopes.join(" "),
+    });
+    return { handled: true };
+  }
+
+  /**
+   * Rotating OAuth 2.1 refresh_token exchange. Every refresh token is
+   * single-use: consuming it always removes it, and a valid exchange mints a
+   * fresh access_token + rotated refresh_token pair. Revoked/expired grants
+   * are denied and have any remaining tokens purged immediately.
+   */
+  private async handleRefreshToken(
+    req: IncomingMessage,
+    res: ServerResponse,
+    body: Record<string, string>,
+  ): Promise<OAuthHandlerResult> {
+    const refreshToken = body.refresh_token ?? "";
+    const clientId = body.client_id ?? "";
+    const resource = body.resource || undefined;
+    if (!refreshToken || !clientId) {
+      error(res, 400, "invalid_grant", "Invalid refresh token.");
+      return { handled: true };
+    }
+    const rec = this.store.consumeRefreshToken(refreshToken);
+    const caller = this.ipExtractor ? this.ipExtractor(req) : clientIp(req);
+    if (
+      !rec
+      || rec.clientId !== clientId
+      || (resource && rec.resource && resource !== rec.resource)
+      || (this.pinTokenIp && rec.issuedFromIp && rec.issuedFromIp !== caller)
+    ) {
+      error(res, 400, "invalid_grant", "Invalid refresh token.");
+      return { handled: true };
+    }
+    if (this.canRefreshClient && !this.canRefreshClient(clientId)) {
+      this.store.revokeTokensForClient(clientId);
+      error(res, 400, "invalid_grant", "Invalid refresh token.");
+      return { handled: true };
+    }
+    const issued = this.store.issueToken({
+      clientId: rec.clientId,
+      scopes: rec.scopes,
+      resource: rec.resource ?? resource,
+      issuedFromIp: caller,
+    });
+    const nextRefresh = this.store.issueRefreshToken({
+      clientId: rec.clientId,
+      scopes: rec.scopes,
+      resource: rec.resource ?? resource,
+      issuedFromIp: caller,
+    });
+    json(res, 200, {
+      access_token: issued.token,
+      refresh_token: nextRefresh.token,
       token_type: "Bearer",
       expires_in: Math.floor((issued.expiresAt - Date.now()) / 1000),
       scope: issued.scopes.join(" "),

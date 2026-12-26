@@ -193,7 +193,9 @@ const config: ProtonMailConfig = {
 // transition rebinds every singleton that follows the default account.
 // Per-tool routing to a non-active account happens in the dispatcher via a
 // local shadow of these names.
-const accountManager = new AccountManager();
+const accountManager = new AccountManager((accountId, identity, folder, uid) => {
+  accountRuntime.invalidateMovedLocation(accountId, identity, folder, uid);
+});
 registerAccountManager(accountManager);
 let imapService: SimpleIMAPService = accountManager.getActive().imap;
 let smtpService: SMTPService = accountManager.getActive().smtp;
@@ -366,6 +368,9 @@ const webhookDispatcher = new WebhookDispatcher();
 // Epoch ms the approval window was last auto-opened — throttles a burst of
 // registrations so we open at most one tab (it lists all pending agents).
 let _lastApprovalOpenAtMs = 0;
+// Serialize native approval dialogs so concurrent client registrations never
+// spawn stacked zenity/osascript/MessageBox popups.
+let _approvalPromptChain: Promise<void> = Promise.resolve();
 
 /** Fallback path: open the Settings UI Agents tab in the browser for a new
  *  agent (used when the on-screen dialog isn't available / is disabled). */
@@ -401,26 +406,34 @@ agentNotifications.subscribe((ev) => {
       const where = String(grant.clientId).startsWith("stdio:")
         ? "local"
         : (grant.registeredFromIp ? `from ${grant.registeredFromIp}` : "remote");
-      void desktopPrompt.prompt({
-        title: "mailpouch — approve agent?",
-        message: `Agent "${grant.clientName}" (${where}) is requesting access to your mailbox.\n\nApprove this connection?`,
-      }).then((choice) => {
-        // The dialog can sit open for minutes; if the grant was decided in the
-        // Settings UI meanwhile (denied, or approved with restrictions), a late
-        // click must not overwrite that decision.
-        if (choice === "approve") {
-          const preset = loadConfig()?.permissions?.preset ?? "read_only";
-          if (agentGrants.approve({ clientId: grant.clientId, preset, onlyIfPending: true })) {
-            logger.info(`Agent "${grant.clientName}" approved at the on-screen prompt (preset ${preset})`, "MCPServer");
+      _approvalPromptChain = _approvalPromptChain.then(async () => {
+        // Re-check before showing the dialog: a grant may have been approved,
+        // denied, superseded by a retry, or expired while waiting in queue.
+        if (agentGrants.get(grant.clientId)?.status !== "pending") return;
+        try {
+          const choice = await desktopPrompt.prompt({
+            title: "mailpouch — approve agent?",
+            message: `Agent "${grant.clientName}" (${where}) is requesting access to your mailbox.\n\nApprove this connection?`,
+          });
+          // The dialog can sit open for minutes; if the grant was decided in the
+          // Settings UI meanwhile (denied, or approved with restrictions), a late
+          // click must not overwrite that decision.
+          if (choice === "approve") {
+            const preset = loadConfig()?.permissions?.preset ?? "read_only";
+            if (agentGrants.approve({ clientId: grant.clientId, preset, onlyIfPending: true })) {
+              logger.info(`Agent "${grant.clientName}" approved at the on-screen prompt (preset ${preset})`, "MCPServer");
+            }
+          } else if (choice === "deny") {
+            if (agentGrants.deny(grant.clientId, "Denied at the on-screen prompt", { onlyIfPending: true })) {
+              logger.info(`Agent "${grant.clientName}" denied at the on-screen prompt`, "MCPServer");
+            }
+          } else {
+            _autoOpenApprovalWindow(); // no dialog tool / timed out → browser fallback
           }
-        } else if (choice === "deny") {
-          if (agentGrants.deny(grant.clientId, "Denied at the on-screen prompt", { onlyIfPending: true })) {
-            logger.info(`Agent "${grant.clientName}" denied at the on-screen prompt`, "MCPServer");
-          }
-        } else {
-          _autoOpenApprovalWindow(); // no dialog tool / timed out → browser fallback
+        } catch {
+          _autoOpenApprovalWindow();
         }
-      }).catch(() => { _autoOpenApprovalWindow(); });
+      });
     } else {
       _autoOpenApprovalWindow();
     }
