@@ -3165,14 +3165,18 @@ export class SimpleIMAPService {
     this.idleActive = true;
 
     // Run in background — don't await
-    this.runIdleLoop().catch(err => {
+    const myGen = ++this._idleGen;
+    this.runIdleLoop(myGen).catch(err => {
+      if (this._idleGen !== myGen) return;
       logger.debug('IDLE loop exited', 'IMAPService', err);
       this.idleActive = false;
     });
   }
 
-  private async runIdleLoop(): Promise<void> {
-    const myGen = ++this._idleGen; // claim this generation; older loops self-exit
+  private async runIdleLoop(myGen = this._idleGen): Promise<void> {
+    // A stop or credential reload can happen at any await. A retired loop
+    // must never use the new client's socket or change its connection status.
+    const isCurrent = () => this.idleActive && this._idleGen === myGen;
     const cfg = this.connectionConfig;
     if (!cfg) return;
 
@@ -3215,7 +3219,7 @@ export class SimpleIMAPService {
     let backoffIdx = 0;
 
     const reapIdleClient = async (): Promise<void> => {
-      if (!this.idleClient) return;
+      if (this._idleGen !== myGen || !this.idleClient) return;
       const stale = this.idleClient;
       this.idleClient = null;
       try { await stale.logout(); }
@@ -3227,14 +3231,15 @@ export class SimpleIMAPService {
     // Node event loop alive during shutdown.
     const interruptibleSleep = async (ms: number): Promise<void> => {
       const STEP = 1000;
-      for (let waited = 0; waited < ms && this.idleActive; waited += STEP) {
+      for (let waited = 0; waited < ms && isCurrent(); waited += STEP) {
         await new Promise(resolve => setTimeout(resolve, Math.min(STEP, ms - waited)));
       }
     };
 
-    while (this.idleActive && this._idleGen === myGen) {
+    while (isCurrent()) {
       try {
         await reapIdleClient(); // never leak a prior socket
+        if (!isCurrent()) return;
         this.idleClient = new ImapFlow({
           host: cfg.host,
           port: cfg.port,
@@ -3260,6 +3265,7 @@ export class SimpleIMAPService {
         });
 
         await this.idleClient.connect();
+        if (!isCurrent()) return;
         // Connected (and authenticated) cleanly — clear failure state.
         backoffIdx = 0;
         this.idleAuthFailure = null;
@@ -3267,15 +3273,18 @@ export class SimpleIMAPService {
         const lock = await this.idleClient.getMailboxLock('INBOX');
 
         try {
+          if (!isCurrent()) return;
           logger.debug('IDLE: watching INBOX for changes', 'IMAPService');
 
           // Listen for new messages (EXISTS) or deletions (EXPUNGE)
           this.idleClient.on('exists', (data: { count?: number }) => {
+            if (!isCurrent()) return;
             logger.debug('IDLE: new messages detected, invalidating cache', 'IMAPService', { count: data.count });
             this.evictInboxCacheEntries();
           });
 
           this.idleClient.on('expunge', () => {
+            if (!isCurrent()) return;
             logger.debug('IDLE: expunge detected, invalidating INBOX cache', 'IMAPService');
             this.evictInboxCacheEntries();
           });
@@ -3288,6 +3297,7 @@ export class SimpleIMAPService {
       } catch (err) {
         // Close the failed client so its socket is reaped, not orphaned.
         await reapIdleClient();
+        if (!isCurrent()) return;
 
         const cls = classifyError(err);
         const shape = err as { message?: string; responseText?: string };
@@ -3324,13 +3334,13 @@ export class SimpleIMAPService {
           'IMAPService',
           err,
         );
-        if (this.idleActive) await interruptibleSleep(waitMs);
+        await interruptibleSleep(waitMs);
         continue; // skip the post-success short delay below
       }
 
       // Normal end of an IDLE cycle (server closed idle / change detected):
       // reconnect promptly rather than waiting a full backoff step.
-      if (this.idleActive) await interruptibleSleep(1000);
+      await interruptibleSleep(1000);
     }
 
     await reapIdleClient();

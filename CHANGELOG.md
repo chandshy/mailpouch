@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An old IMAP login finishing after a connection change can no longer disconnect the new Inbox watcher or overwrite its status.
 - Saving a draft now reports invalid recipients before writing to Drafts, even when other addresses are valid. Drafts without recipients are still supported.
 
 ### Changed

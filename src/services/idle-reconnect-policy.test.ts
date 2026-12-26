@@ -11,7 +11,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // connect() behaviour is toggled per test.
-const state: { mode: "auth" | "throttle" | "no-user" | "conn" | "ok" } = { mode: "auth" };
+const state: {
+  mode: "auth" | "throttle" | "no-user" | "conn" | "ok";
+  nextConnect?: Promise<void>;
+} = { mode: "auth" };
 
 vi.mock("imapflow", () => {
   const ImapFlow = vi.fn(function () {
@@ -22,6 +25,11 @@ vi.mock("imapflow", () => {
       getMailboxLock: vi.fn().mockResolvedValue({ release: vi.fn() }),
       idle: vi.fn().mockResolvedValue(undefined),
       connect: vi.fn().mockImplementation(() => {
+        if (state.nextConnect) {
+          const pending = state.nextConnect;
+          delete state.nextConnect;
+          return pending;
+        }
         if (state.mode === "ok") return Promise.resolve();
         if (state.mode === "auth") return Promise.reject(Object.assign(new Error("login"), { authenticationFailed: true }));
         if (state.mode === "throttle") return Promise.reject(Object.assign(new Error("NO too many login attempts"), { responseText: "too many login attempts" }));
@@ -209,6 +217,48 @@ describe("reloadCredentials (flush old, load new on a Settings save)", () => {
     expect((svc as unknown as { connectionConfig: { password: string } }).connectionConfig.password).toBe("NEW-PASS");
     expect((svc as unknown as { idleAuthFailure: unknown }).idleAuthFailure).toBeNull();
     expect(svc.isActive()).toBe(true); // reconnected with the new credentials
+  });
+
+  it("ignores a connection that finishes during shutdown", async () => {
+    const svc = new SimpleIMAPService();
+    primeConfig(svc);
+    const pending = Promise.withResolvers<void>();
+    state.nextConnect = pending.promise;
+    await svc.startIdle();
+    const opening = (svc as unknown as { idleClient: ImapFlow }).idleClient;
+    expect(opening.connect).toHaveBeenCalledOnce();
+    svc.stopIdle();
+    pending.resolve();
+    await new Promise<void>(done => setImmediate(done));
+
+    expect(opening.getMailboxLock).not.toHaveBeenCalled();
+    expect(svc.idleLastIssue).toBeNull();
+    expect(svc.idleAuthFailure).toBeNull();
+  });
+
+  it.each(["succeeds", "fails"])("keeps the replacement connection when the previous login %s late", async (outcome) => {
+    const svc = new SimpleIMAPService();
+    primeConfig(svc);
+    const pending = Promise.withResolvers<void>();
+    state.nextConnect = pending.promise;
+    state.mode = "ok";
+    await svc.startIdle();
+    await svc.reloadCredentials("NEW-PASS");
+    const current = (svc as unknown as { idleClient: ImapFlow }).idleClient;
+    try {
+      await vi.waitFor(() => expect(current.idle).toHaveBeenCalledOnce());
+      if (outcome === "succeeds") pending.resolve();
+      else pending.reject(Object.assign(new Error("old login failed"), { authenticationFailed: true }));
+      await new Promise<void>(done => setImmediate(done));
+
+      expect(current.getMailboxLock).toHaveBeenCalledOnce();
+      expect(current.idle).toHaveBeenCalledOnce();
+      expect(current.logout).not.toHaveBeenCalled();
+      expect(svc.idleAuthFailure).toBeNull();
+      expect(svc.idleLastIssue).toBeNull();
+    } finally {
+      svc.stopIdle();
+    }
   });
 
   it("restarting the IDLE loop bumps the generation guard (no duplicate loops)", async () => {
