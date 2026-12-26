@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.1.0] — 2026-12-26
+
+### Added
+
+- Direct per-agent service-account bearer authentication (`mp_sa_<clientId>.<clientSecret>`) via `Authorization: Bearer` header on the HTTP MCP transport, eliminating interactive approval popups for configured agents.
+- Persistent public OAuth 2.1 dynamic client registration and single-use rotating `refresh_token` (`30 d` TTL) so interactive OAuth clients silently renew sessions without re-registering.
+- Multi-client setup templates in Settings UI and CLI (`mailpouch agent ...`) for 13 clients: Antigravity, Codex, Grok, OpenCode, Hermes, Pi, Claude Code, Claude Desktop, Cursor, Windsurf, VS Code, Gemini CLI, and generic OAuth `client_credentials`.
+- Proton Mail Bridge `v3.27.3` Windows `cert.cer` certificate support alongside `cert.pem`.
+- Pooled SMTP attachment isolation GreenMail E2E coverage (#391).
+
+### Fixed
+
+- Defer interactive pending-grant creation and desktop approval popups from `/oauth/register` to `/oauth/token` (after PKCE verification), deduplicate pending grants per `(clientName, registeredFromIp)`, and serialize native desktop approval prompts to prevent popup storms and orphaned grants.
+- Invalidate stale FTS5 index entries after UIDPLUS-confirmed moves including `bulkMoveEmails` (#387).
+- Classify Proton Bridge `v3.25+` `"account is not available in bridge"` SMTP errors under `auth`.
+- Update `scripts/smoke-tarball.mjs` to support npm 12's `npm pack --json` object schema.
+
+### Security & Maintenance
+
+- Upgrade `@modelcontextprotocol/sdk` (`^1.32.3`), `imapflow` (`^2.15.0`), `nodemailer` (`^10.6.7`), `mailparser` (`^3.15.14`, clearing `domutils` advisories), `@napi-rs/keyring` (`~2.1.3`), `@types/node` (`^26.6.12`), `hono` override (`^4.13.28`), and `actions/setup-node` (`v7.2.0`); refresh `LICENSES.json` (0 prod npm-audit findings).
+- Update Proton Mail Bridge docs and README ToS §2.10 notice and Node.js 22+ prerequisites.
+
 ## [4.0.6] — 2026-12-01
 
 ### Security
